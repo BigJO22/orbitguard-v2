@@ -1,0 +1,10 @@
+﻿/target/
+**/*.backup
+**/*.before-*
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+/test_snapshots/

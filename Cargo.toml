@@ -1,0 +1,18 @@
+[package]
+name = "orbitguard_bonded_v2"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = "29"
+
+[workspace]
+
+[profile.release]
+overflow-checks = true
+
+[dev-dependencies]
+soroban-sdk = { version = "29", features = ["testutils"] }
