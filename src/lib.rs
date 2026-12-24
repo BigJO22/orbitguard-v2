@@ -180,7 +180,11 @@ impl OrbitGuard {
         };
 
         env.storage().persistent().set(&key, &info);
-        Self::extend_persistent_ttl(&env, &key);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_TTL_THRESHOLD,
+            REQUEST_PERSISTENT_TTL_EXTEND_TO,
+        );
         Self::emit(&env, "seller_register", seller, 0, 0);
     }
 
@@ -217,7 +221,11 @@ impl OrbitGuard {
 
         let key = DataKey::Seller(seller.clone());
         env.storage().persistent().set(&key, &info);
-        Self::extend_persistent_ttl(&env, &key);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_TTL_THRESHOLD,
+            REQUEST_PERSISTENT_TTL_EXTEND_TO,
+        );
         Self::emit(&env, "bond_deposit", seller, 0, amount);
     }
 
@@ -260,7 +268,11 @@ impl OrbitGuard {
 
         let key = DataKey::Seller(seller.clone());
         env.storage().persistent().set(&key, &info);
-        Self::extend_persistent_ttl(&env, &key);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_TTL_THRESHOLD,
+            REQUEST_PERSISTENT_TTL_EXTEND_TO,
+        );
         Self::emit(&env, "bond_withdraw", seller, 0, amount);
     }
 
@@ -435,15 +447,13 @@ impl OrbitGuard {
 
         let seller_key = DataKey::Seller(commitment.seller.clone());
         env.storage().persistent().set(&seller_key, &seller_info);
-        env.storage().persistent().extend_ttl(&seller_key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
 
         let request_key = DataKey::Request(request_id);
         env.storage().persistent().set(&request_key, &request);
-        env.storage().persistent().extend_ttl(&request_key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
         let next_buyer_count = buyer_count.checked_add(1)
             .unwrap_or_else(|| panic_with_error!(&env, Error::CounterOverflow));
         env.storage().persistent().set(&buyer_count_key, &next_buyer_count);
-        env.storage().persistent().extend_ttl(&buyer_count_key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
+        Self::extend_request_related_ttl(&env, &request);
         Self::emit(&env, "request_open", request.buyer.clone(), request_id, request.reserved_bond);
 
         env.storage().instance()
@@ -496,7 +506,7 @@ impl OrbitGuard {
 
         let key = DataKey::Request(request_id);
         env.storage().persistent().set(&key, &request);
-        env.storage().persistent().extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
+        Self::extend_request_related_ttl(&env, &request);
         Self::emit(&env, "evidence_submit", seller, request_id, request.reserved_bond);
     }
 
@@ -566,7 +576,7 @@ impl OrbitGuard {
 
         let key = DataKey::Request(request_id);
         env.storage().persistent().set(&key, &request);
-        env.storage().persistent().extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
+        Self::extend_request_related_ttl(&env, &request);
         Self::emit(&env, "dispute_open", buyer, request_id, request.reserved_bond);
     }
 
@@ -593,7 +603,7 @@ impl OrbitGuard {
         request.status = RequestStatus::Disputed;
         let key = DataKey::Request(request_id);
         env.storage().persistent().set(&key, &request);
-        env.storage().persistent().extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
+        Self::extend_request_related_ttl(&env, &request);
         Self::emit(&env, "deadline_dispute_open", buyer, request_id, request.reserved_bond);
     }
 
@@ -633,7 +643,7 @@ impl OrbitGuard {
         request.seller_response_hash = Some(response_hash);
         let key = DataKey::Request(request_id);
         env.storage().persistent().set(&key, &request);
-        env.storage().persistent().extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
+        Self::extend_request_related_ttl(&env, &request);
         Self::emit(&env, "dispute_response", seller, request_id, 0);
     }
 
@@ -762,9 +772,23 @@ impl OrbitGuard {
 
     pub fn get_request_closure(env: Env, request_id: u64) -> RequestClosure {
         let key = DataKey::Closure(request_id);
-        let value = env.storage().persistent().get(&key)
+        let value: RequestClosure = env
+            .storage()
+            .persistent()
+            .get(&key)
             .unwrap_or_else(|| panic_with_error!(&env, Error::InvalidClosure));
-        env.storage().persistent().extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_TTL_THRESHOLD,
+            REQUEST_PERSISTENT_TTL_EXTEND_TO,
+        );
+        if let Some(request) = env
+            .storage()
+            .persistent()
+            .get::<_, ProtectedRequest>(&DataKey::Request(request_id))
+        {
+            Self::extend_request_related_ttl(&env, &request);
+        }
         value
     }
 
@@ -795,7 +819,7 @@ impl OrbitGuard {
             .unwrap_or_else(|| {
                 panic_with_error!(&env, Error::RequestNotFound)
             });
-        env.storage().persistent().extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
+        Self::extend_request_related_ttl(&env, &value);
         value
     }
 
@@ -859,7 +883,6 @@ impl OrbitGuard {
         }
         let seller_key = DataKey::Seller(request.seller.clone());
         env.storage().persistent().set(&seller_key, &seller_info);
-        Self::extend_persistent_ttl(env, &seller_key);
 
         // Tolerant decrement supports records created before this counter existed.
         // Missing counters are not reconstructed from a single request's reservation.
@@ -868,7 +891,6 @@ impl OrbitGuard {
         if let Some(count) = existing_count {
             if count > 0 {
                 env.storage().persistent().set(&buyer_key, &(count - 1));
-                env.storage().persistent().extend_ttl(&buyer_key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
             }
         }
         request.status = RequestStatus::Released;
@@ -877,8 +899,38 @@ impl OrbitGuard {
         env.storage().persistent().extend_ttl(&closure_key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
         let request_key = DataKey::Request(request.id);
         env.storage().persistent().set(&request_key, request);
-        env.storage().persistent().extend_ttl(&request_key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
+        Self::extend_request_related_ttl(env, request);
         Self::emit(env, event_action, actor, request.id, compensation);
+    }
+
+    // All request-related persistent records (request, seller, buyer active-request
+    // counter, and closure) share the same long retention horizon.
+    fn extend_request_related_ttl(env: &Env, request: &ProtectedRequest) {
+        let request_key = DataKey::Request(request.id);
+        let seller_key = DataKey::Seller(request.seller.clone());
+        let buyer_key = DataKey::BuyerActiveRequests(request.buyer.clone());
+
+        env.storage().persistent().extend_ttl(
+            &request_key,
+            PERSISTENT_TTL_THRESHOLD,
+            REQUEST_PERSISTENT_TTL_EXTEND_TO,
+        );
+
+        if env.storage().persistent().has(&seller_key) {
+            env.storage().persistent().extend_ttl(
+                &seller_key,
+                PERSISTENT_TTL_THRESHOLD,
+                REQUEST_PERSISTENT_TTL_EXTEND_TO,
+            );
+        }
+
+        if env.storage().persistent().has(&buyer_key) {
+            env.storage().persistent().extend_ttl(
+                &buyer_key,
+                PERSISTENT_TTL_THRESHOLD,
+                REQUEST_PERSISTENT_TTL_EXTEND_TO,
+            );
+        }
     }
 
     fn get_seller_info(env: &Env, seller: &Address) -> SellerInfo {

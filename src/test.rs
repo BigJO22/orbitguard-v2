@@ -817,6 +817,196 @@ fn test_contract_instance_ttl_is_extended() {
     assert!(ttl >= INSTANCE_TTL_EXTEND_TO);
 }
 
+fn age_request_related_ttls_to_threshold(env: &Env) {
+    env.ledger().with_mut(|ledger| {
+        ledger.sequence_number += REQUEST_PERSISTENT_TTL_EXTEND_TO - PERSISTENT_TTL_THRESHOLD;
+    });
+}
+
+#[test]
+fn test_seller_ttl_uses_request_retention_horizon() {
+    let (env, contract_id, _, seller, _) = setup();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let key = DataKey::Seller(seller.clone());
+
+    client.register_seller(&seller);
+    let ttl = env.as_contract(&contract_id, || env.storage().persistent().get_ttl(&key));
+    assert!(ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+
+    client.deposit_bond(&seller, &500);
+    let ttl = env.as_contract(&contract_id, || env.storage().persistent().get_ttl(&key));
+    assert!(ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+
+    client.withdraw_bond(&seller, &200);
+    let ttl = env.as_contract(&contract_id, || env.storage().persistent().get_ttl(&key));
+    assert!(ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+}
+
+#[test]
+fn test_close_request_extends_closure_and_request_related_ttls() {
+    let (env, contract_id, buyer, seller, request_id) = setup_active_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+
+    age_request_related_ttls_to_threshold(&env);
+    client.release_request(&request_id);
+
+    let request_key = DataKey::Request(request_id);
+    let closure_key = DataKey::Closure(request_id);
+    let seller_key = DataKey::Seller(seller.clone());
+    let buyer_key = DataKey::BuyerActiveRequests(buyer);
+    let (request_ttl, closure_ttl, seller_ttl, buyer_ttl) = env.as_contract(&contract_id, || {
+        (
+            env.storage().persistent().get_ttl(&request_key),
+            env.storage().persistent().get_ttl(&closure_key),
+            env.storage().persistent().get_ttl(&seller_key),
+            env.storage().persistent().get_ttl(&buyer_key),
+        )
+    });
+
+    assert!(request_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(closure_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(seller_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(buyer_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert_eq!(client.get_seller(&seller).locked_bond, 0);
+    assert_eq!(
+        client.get_request_closure(&request_id),
+        RequestClosure::MutualRelease
+    );
+}
+
+#[test]
+fn test_get_request_closure_extends_closure_ttl() {
+    let (env, contract_id, buyer, _seller, request_id) = setup_active_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+
+    client.release_request(&request_id);
+    age_request_related_ttls_to_threshold(&env);
+
+    assert_eq!(
+        client.get_request_closure(&request_id),
+        RequestClosure::MutualRelease
+    );
+
+    let request_key = DataKey::Request(request_id);
+    let closure_key = DataKey::Closure(request_id);
+    let buyer_key = DataKey::BuyerActiveRequests(buyer);
+    let (request_ttl, closure_ttl, buyer_ttl) = env.as_contract(&contract_id, || {
+        (
+            env.storage().persistent().get_ttl(&request_key),
+            env.storage().persistent().get_ttl(&closure_key),
+            env.storage().persistent().get_ttl(&buyer_key),
+        )
+    });
+
+    assert!(closure_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(request_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(buyer_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+}
+
+#[test]
+fn test_get_request_extends_request_related_ttls() {
+    let (env, contract_id, buyer, seller, request_id) = setup_active_request();
+    age_request_related_ttls_to_threshold(&env);
+    let client = OrbitGuardClient::new(&env, &contract_id);
+
+    assert_eq!(
+        client.get_request(&request_id).status,
+        RequestStatus::Active
+    );
+
+    let request_key = DataKey::Request(request_id);
+    let seller_key = DataKey::Seller(seller);
+    let buyer_key = DataKey::BuyerActiveRequests(buyer);
+    let (request_ttl, seller_ttl, buyer_ttl) = env.as_contract(&contract_id, || {
+        (
+            env.storage().persistent().get_ttl(&request_key),
+            env.storage().persistent().get_ttl(&seller_key),
+            env.storage().persistent().get_ttl(&buyer_key),
+        )
+    });
+
+    assert!(request_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(seller_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(buyer_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+}
+
+#[test]
+fn test_submit_evidence_extends_request_related_ttls() {
+    let (env, contract_id, buyer, seller, request_id) = setup_active_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+
+    age_request_related_ttls_to_threshold(&env);
+    client.submit_evidence(&seller, &request_id, &test_hash(&env, 201));
+
+    let request_key = DataKey::Request(request_id);
+    let seller_key = DataKey::Seller(seller);
+    let buyer_key = DataKey::BuyerActiveRequests(buyer);
+    let (request_ttl, seller_ttl, buyer_ttl) = env.as_contract(&contract_id, || {
+        (
+            env.storage().persistent().get_ttl(&request_key),
+            env.storage().persistent().get_ttl(&seller_key),
+            env.storage().persistent().get_ttl(&buyer_key),
+        )
+    });
+
+    assert!(request_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(seller_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(buyer_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert_eq!(
+        client.get_request(&request_id).status,
+        RequestStatus::Submitted
+    );
+}
+
+#[test]
+fn test_dispute_lifecycle_extends_request_related_ttls() {
+    let (env, contract_id, buyer, seller, request_id) = setup_active_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let response_hash = test_hash(&env, 203);
+
+    client.submit_evidence(&seller, &request_id, &test_hash(&env, 202));
+    age_request_related_ttls_to_threshold(&env);
+    client.challenge_delivery(&buyer, &request_id);
+
+    let request_key = DataKey::Request(request_id);
+    let seller_key = DataKey::Seller(seller.clone());
+    let buyer_key = DataKey::BuyerActiveRequests(buyer.clone());
+    let (request_ttl, seller_ttl, buyer_ttl) = env.as_contract(&contract_id, || {
+        (
+            env.storage().persistent().get_ttl(&request_key),
+            env.storage().persistent().get_ttl(&seller_key),
+            env.storage().persistent().get_ttl(&buyer_key),
+        )
+    });
+
+    assert!(request_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(seller_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(buyer_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert_eq!(
+        client.get_request(&request_id).status,
+        RequestStatus::Disputed
+    );
+
+    age_request_related_ttls_to_threshold(&env);
+    client.submit_dispute_response(&seller, &request_id, &response_hash);
+
+    let (request_ttl, seller_ttl, buyer_ttl) = env.as_contract(&contract_id, || {
+        (
+            env.storage().persistent().get_ttl(&request_key),
+            env.storage().persistent().get_ttl(&seller_key),
+            env.storage().persistent().get_ttl(&buyer_key),
+        )
+    });
+
+    assert!(request_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(seller_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert!(buyer_ttl >= REQUEST_PERSISTENT_TTL_EXTEND_TO);
+    assert_eq!(
+        client.get_request(&request_id).seller_response_hash,
+        Some(response_hash)
+    );
+}
+
 // COLLATERAL ACCOUNTING AND UNLOCK TTL REGRESSION TESTS
 
 #[test]
