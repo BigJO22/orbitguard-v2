@@ -1,10 +1,6 @@
-﻿/target/
-**/*.backup
-**/*.before-*
+﻿frontend/node_modules/
+frontend/dist/
+target/
 .env
 .env.*
 !.env.example
-*.pem
-*.key
-
-/test_snapshots/
