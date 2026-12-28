@@ -33,8 +33,8 @@ export type Screen =
   | 'details';
 
 const DAY = 86_400n;
-const RESPONSE_PERIOD = 3n * DAY;
-const ARBITRATION_GRACE = 3n * DAY;
+const RESPONSE_PERIOD = 2n * DAY;
+const ARBITRATION_GRACE = 1n * DAY;
 const MAX_DURATION = 30n * DAY;
 const MAX_ACTIVE_REQUESTS = 5;
 const STROOPS_PER_XLM = 10_000_000n;
@@ -746,8 +746,9 @@ export default function ProtocolConsole({
           <p>
             Opening a request reserves the commitment seller&apos;s collateral; no buyer payment is
             held. Each buyer may have at most 5 active requests. A request deadline is at most 30
-            days away, followed by a 7-day buyer review period after evidence submission and
-            3 + 3-day dispute windows when disputed.
+            days away, followed by a 5-day buyer review period after evidence submission, a 2-day
+            deadline-dispute opening window, and 2-day seller response plus 1-day arbitration
+            grace periods when disputed.
           </p>
         </div>
         <div className="panel-head compact">
@@ -968,9 +969,9 @@ export default function ProtocolConsole({
       { label: 'Request created', time: r.created_at },
       { label: 'Evidence submission deadline', time: r.deadline },
       { label: 'Evidence submitted', time: r.submitted_at },
-      { label: 'Buyer review ends (7 days)', time: r.review_deadline },
-      { label: 'Seller dispute response ends (3 days)', time: r.response_deadline },
-      { label: 'Arbitration grace ends (3 days)', time: arbitrationEnd },
+      { label: 'Buyer review ends (5 days)', time: r.review_deadline },
+      { label: 'Seller dispute response ends (2 days)', time: r.response_deadline },
+      { label: 'Arbitration grace ends (1 day)', time: arbitrationEnd },
       { label: 'Resolved / closed', time: r.resolved_at ?? null },
     ];
 
@@ -1083,7 +1084,7 @@ export default function ProtocolConsole({
               {challengeAllowed && (
                 <div className="action-inline">
                   <h5>challenge_delivery · buyer</h5>
-                  <p>Open a dispute during the 7-day review period. No automatic slash occurs.</p>
+                  <p>Open a dispute during the 5-day review period. No automatic slash occurs.</p>
                   <ActionButton
                     label="challenge_delivery"
                     variant="btn-secondary"
@@ -1098,8 +1099,8 @@ export default function ProtocolConsole({
                 <div className="action-inline">
                   <h5>open_deadline_dispute · buyer</h5>
                   <p>
-                    Available after the delivery deadline, up to and including 3 days after it.
-                    Starts the 3-day seller response window.
+                    Available after the delivery deadline, up to and including 2 days after it.
+                    Starts the 2-day seller response window.
                   </p>
                   <ActionButton
                     label="open_deadline_dispute"
@@ -1181,7 +1182,7 @@ export default function ProtocolConsole({
               {finalizeAllowed && (
                 <div className="action-inline">
                   <h5>finalize_unchallenged · permissionless</h5>
-                  <p>The 7-day buyer review period ended without a challenge.</p>
+                  <p>The 5-day buyer review period ended without a challenge.</p>
                   <ActionButton
                     label="finalize_unchallenged"
                     disabled={!canTransact}
@@ -1194,7 +1195,7 @@ export default function ProtocolConsole({
               {expireActiveAllowed && (
                 <div className="action-inline">
                   <h5>expire_active_request · permissionless</h5>
-                  <p>Active deadline plus the 3-day dispute grace period has passed.</p>
+                  <p>Active deadline plus the 2-day deadline-dispute opening window has passed.</p>
                   <ActionButton
                     label="expire_active_request"
                     disabled={!canTransact}
@@ -1207,7 +1208,7 @@ export default function ProtocolConsole({
               {expireDisputedAllowed && (
                 <div className="action-inline">
                   <h5>expire_disputed_request · permissionless</h5>
-                  <p>The 3-day arbitration grace period after the response deadline has passed.</p>
+                  <p>The 1-day arbitration grace period after the response deadline has passed.</p>
                   <ActionButton
                     label="expire_disputed_request"
                     disabled={!canTransact}
@@ -1224,22 +1225,22 @@ export default function ProtocolConsole({
               {isSeller
                 ? 'Only the assigned seller can submit evidence, and only before the deadline.'
                 : isBuyer
-                  ? 'Evidence has not been submitted yet. A deadline dispute can be opened after the deadline, up to and including deadline + 3 days.'
+                  ? 'Evidence has not been submitted yet. A deadline dispute can be opened after the deadline, up to and including deadline + 2 days.'
                   : 'This request is active. Connected wallet is neither the buyer nor the seller.'}
             </p>
           )}
           {r.status === 'Submitted' && !acceptAllowed && !finalizeAllowed && (
             <p className="help-text">
-              The 7-day buyer review period is active. Only the buyer can accept or challenge until{' '}
+              The 5-day buyer review period is active. Only the buyer can accept or challenge until{' '}
               {utcTimestamp(r.review_deadline)}.
             </p>
           )}
           {r.status === 'Disputed' && !disputeResponseAllowed && !resolveAllowed && !expireDisputedAllowed && (
             <p className="help-text">
               {responseEnd !== null && now <= responseEnd
-                ? `Seller response window active until ${utcTimestamp(responseEnd)}. Admin arbitration is blocked until then (contract error #23).`
+                ? `Seller response window active through ${utcTimestamp(responseEnd)}. Admin arbitration is blocked until after that deadline (contract error #23).`
                 : arbitrationEnd !== null && now <= arbitrationEnd
-                  ? `Arbitration grace period active until ${utcTimestamp(arbitrationEnd)}. Expiration is blocked until then (contract error #31).`
+                  ? `Arbitration grace period active through ${utcTimestamp(arbitrationEnd)}. Expiration is blocked until after that time (contract error #31).`
                   : 'No action is currently eligible for this connected wallet.'}
             </p>
           )}
@@ -1285,12 +1286,12 @@ export default function ProtocolConsole({
           <h3>One administrator arbitrator</h3>
           <p>
             The configured administrator ({data.admin ? <span className="mono">{data.admin}</span> : 'loading…'})
-            is the sole arbitrator. After a dispute is opened, the seller has a 3-day response
-            window; after that window ends, the administrator may resolve at any time while the
-            request remains Disputed and award 0 to <strong>reserved_bond</strong> XLM from the
-            seller&apos;s collateral to the buyer. A further 3-day arbitration grace period follows
-            the response deadline; once it passes, anyone may expire the request with zero
-            compensation. No buyer payments are held in escrow.
+            is the sole arbitrator. After a dispute is opened, the seller has a 2-day response
+            window through response_deadline; strictly after response_deadline, the administrator
+            may resolve while the request remains Disputed, including during the 1-day
+            arbitration grace period, and award 0 to <strong>reserved_bond</strong> XLM from the
+            seller&apos;s collateral to the buyer. Once the 1-day grace period ends, anyone may
+            expire the request with zero compensation. No buyer payments are held in escrow.
           </p>
         </div>
         {!isAdmin && ready && (
@@ -1405,14 +1406,16 @@ export default function ProtocolConsole({
                     )}
                     {responseEnd !== null && now <= responseEnd && isAdmin && (
                       <p className="help-text">
-                        Arbitration is not yet available: the 3-day seller response window ends{' '}
-                        {utcTimestamp(responseEnd)} (contract error #23).
+                        Arbitration is not yet available: the 2-day seller response window ends{' '}
+                        {utcTimestamp(responseEnd)} and arbitration is blocked through that exact
+                        deadline (contract error #23).
                       </p>
                     )}
                     {arbitrationEnd !== null && now <= arbitrationEnd && (
                       <p className="help-text">
                         Arbitration grace period ends {utcTimestamp(arbitrationEnd)}. Expiration is
-                        blocked until then (contract error #31).
+                        blocked through that time and becomes available only after it (contract
+                        error #31).
                       </p>
                     )}
                     {canExpire && (
@@ -1470,7 +1473,7 @@ export default function ProtocolConsole({
             <h2>Seller collateral, held on-chain.</h2>
             <p>
               Sellers lock native XLM collateral and publish service commitments. Buyers open timed
-              requests with a 7-day review window after evidence submission, and a single configured
+              requests with a 5-day review window after evidence submission, and a single configured
               administrator arbitrates disputes. <strong>Buyer payments are never escrowed.</strong>
             </p>
             <div className="hero-actions">
@@ -1590,7 +1593,7 @@ export default function ProtocolConsole({
         <section className="parameters-strip">
           <div>
             <span>Protocol parameters</span>
-            <strong>7-day review · 3-day seller response · 3-day arbitration grace · 30-day max deadline · 5 active requests per buyer</strong>
+            <strong>5-day review · 2-day deadline dispute · 2-day seller response · 1-day arbitration grace · 30-day max deadline · 5 active requests per buyer</strong>
           </div>
           <p>
             <strong>Trust model.</strong> Seller collateral only; one configured administrator

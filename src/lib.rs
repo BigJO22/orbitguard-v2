@@ -3,11 +3,9 @@
 #[cfg(test)]
 extern crate std;
 use soroban_sdk::{
-    panic_with_error,
-    contract, contracterror, contractevent, contractimpl, contracttype,
-    token, Address, BytesN, Env, Symbol,
+    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
+    Address, BytesN, Env, Symbol,
 };
-
 
 // A single indexed event envelope keeps the on-chain event schema stable while
 // allowing indexers to distinguish lifecycle actions by `action`.
@@ -23,7 +21,7 @@ pub struct OrbitEvent {
 }
 
 const PERSISTENT_TTL_THRESHOLD: u32 = 10_000;
-const PERSISTENT_TTL_EXTEND_TO: u32 = 100_000;
+const PERSISTENT_TTL_EXTEND_TO: u32 = 6_000_000;
 const INSTANCE_TTL_THRESHOLD: u32 = 10_000;
 const INSTANCE_TTL_EXTEND_TO: u32 = 6_000_000;
 
@@ -59,6 +57,8 @@ pub enum Error {
     BuyerRequestLimit = 27,
     CounterOverflow = 28,
     InvalidClosure = 29,
+    DisputeResponseWindowExpired = 30,
+    DisputeArbitrationGraceActive = 31,
 }
 
 #[contracttype]
@@ -126,8 +126,9 @@ enum DataKey {
 #[contract]
 pub struct OrbitGuard;
 
-const REVIEW_PERIOD_SECONDS: u64 = 7 * 24 * 60 * 60;
-const DISPUTE_RESPONSE_PERIOD_SECONDS: u64 = 3 * 24 * 60 * 60;
+const REVIEW_PERIOD_SECONDS: u64 = 5 * 24 * 60 * 60;
+const DISPUTE_RESPONSE_PERIOD_SECONDS: u64 = 2 * 24 * 60 * 60;
+const DISPUTE_RESOLUTION_GRACE_SECONDS: u64 = 24 * 60 * 60;
 const MAX_REQUEST_DURATION_SECONDS: u64 = 30 * 24 * 60 * 60;
 const MAX_ACTIVE_REQUESTS_PER_BUYER: u32 = 5;
 // Covers the maximum request + review + dispute windows with a wide safety margin.
@@ -141,6 +142,7 @@ pub enum RequestClosure {
     MutualRelease,
     Arbitrated,
     DeadlineExpired,
+    DisputeTimeout,
 }
 
 #[contractimpl]
@@ -155,8 +157,12 @@ impl OrbitGuard {
         admin.require_auth();
 
         env.storage().instance().set(&DataKey::Admin, &admin);
-        env.storage().instance().set(&DataKey::BondToken, &bond_token);
-        env.storage().instance().set(&DataKey::NextCommitmentId, &1u64);
+        env.storage()
+            .instance()
+            .set(&DataKey::BondToken, &bond_token);
+        env.storage()
+            .instance()
+            .set(&DataKey::NextCommitmentId, &1u64);
         env.storage().instance().set(&DataKey::NextRequestId, &1u64);
         Self::extend_instance_ttl(&env);
     }
@@ -200,22 +206,16 @@ impl OrbitGuard {
 
         let mut info = Self::get_seller_info(&env, &seller);
 
-        let new_total = info.total_bond
+        let new_total = info
+            .total_bond
             .checked_add(amount)
             .unwrap_or_else(|| panic_with_error!(&env, Error::ArithmeticError));
 
-        let token_address: Address = env.storage()
-            .instance()
-            .get(&DataKey::BondToken)
-            .unwrap();
+        let token_address: Address = env.storage().instance().get(&DataKey::BondToken).unwrap();
 
         let token_client = token::Client::new(&env, &token_address);
 
-        token_client.transfer(
-            &seller,
-            env.current_contract_address(),
-            &amount,
-        );
+        token_client.transfer(&seller, env.current_contract_address(), &amount);
 
         info.total_bond = new_total;
 
@@ -241,7 +241,8 @@ impl OrbitGuard {
 
         let mut info = Self::get_seller_info(&env, &seller);
 
-        let available = info.total_bond
+        let available = info
+            .total_bond
             .checked_sub(info.locked_bond)
             .unwrap_or_else(|| panic_with_error!(&env, Error::ArithmeticError));
 
@@ -249,20 +250,14 @@ impl OrbitGuard {
             panic_with_error!(&env, Error::InsufficientAvailableBond);
         }
 
-        let token_address: Address = env.storage()
-            .instance()
-            .get(&DataKey::BondToken)
-            .unwrap();
+        let token_address: Address = env.storage().instance().get(&DataKey::BondToken).unwrap();
 
         let token_client = token::Client::new(&env, &token_address);
 
-        token_client.transfer(
-            &env.current_contract_address(),
-            &seller,
-            &amount,
-        );
+        token_client.transfer(&env.current_contract_address(), &seller, &amount);
 
-        info.total_bond = info.total_bond
+        info.total_bond = info
+            .total_bond
             .checked_sub(amount)
             .unwrap_or_else(|| panic_with_error!(&env, Error::ArithmeticError));
 
@@ -293,7 +288,8 @@ impl OrbitGuard {
 
         Self::get_seller_info(&env, &seller);
 
-        let id: u64 = env.storage()
+        let id: u64 = env
+            .storage()
             .instance()
             .get(&DataKey::NextCommitmentId)
             .unwrap_or_else(|| panic_with_error!(&env, Error::NotInitialized));
@@ -315,8 +311,16 @@ impl OrbitGuard {
         env.storage().persistent().set(&commitment_key, &commitment);
         Self::extend_persistent_ttl(&env, &commitment_key);
 
-        env.storage().instance().set(&DataKey::NextCommitmentId, &next_id);
-        Self::emit(&env, "commit_create", commitment.seller.clone(), id, bond_per_request);
+        env.storage()
+            .instance()
+            .set(&DataKey::NextCommitmentId, &next_id);
+        Self::emit(
+            &env,
+            "commit_create",
+            commitment.seller.clone(),
+            id,
+            bond_per_request,
+        );
 
         id
     }
@@ -326,12 +330,11 @@ impl OrbitGuard {
     pub fn deactivate_commitment(env: Env, commitment_id: u64) {
         Self::require_initialized(&env);
 
-        let mut commitment: ServiceCommitment = env.storage()
+        let mut commitment: ServiceCommitment = env
+            .storage()
             .persistent()
             .get(&DataKey::Commitment(commitment_id))
-            .unwrap_or_else(|| {
-                panic_with_error!(&env, Error::CommitmentNotFound)
-            });
+            .unwrap_or_else(|| panic_with_error!(&env, Error::CommitmentNotFound));
 
         commitment.seller.require_auth();
 
@@ -340,7 +343,13 @@ impl OrbitGuard {
         let key = DataKey::Commitment(commitment_id);
         env.storage().persistent().set(&key, &commitment);
         Self::extend_persistent_ttl(&env, &key);
-        Self::emit(&env, "commit_deactivate", commitment.seller, commitment_id, 0);
+        Self::emit(
+            &env,
+            "commit_deactivate",
+            commitment.seller,
+            commitment_id,
+            0,
+        );
     }
 
     // REACTIVATE COMMITMENT
@@ -348,12 +357,11 @@ impl OrbitGuard {
     pub fn activate_commitment(env: Env, commitment_id: u64) {
         Self::require_initialized(&env);
 
-        let mut commitment: ServiceCommitment = env.storage()
+        let mut commitment: ServiceCommitment = env
+            .storage()
             .persistent()
             .get(&DataKey::Commitment(commitment_id))
-            .unwrap_or_else(|| {
-                panic_with_error!(&env, Error::CommitmentNotFound)
-            });
+            .unwrap_or_else(|| panic_with_error!(&env, Error::CommitmentNotFound));
 
         commitment.seller.require_auth();
 
@@ -367,12 +375,7 @@ impl OrbitGuard {
 
     // OPEN PROTECTED REQUEST
 
-    pub fn open_request(
-        env: Env,
-        buyer: Address,
-        commitment_id: u64,
-        deadline: u64,
-    ) -> u64 {
+    pub fn open_request(env: Env, buyer: Address, commitment_id: u64, deadline: u64) -> u64 {
         Self::require_initialized(&env);
         buyer.require_auth();
 
@@ -380,33 +383,37 @@ impl OrbitGuard {
         if deadline <= now {
             panic_with_error!(&env, Error::InvalidDeadline);
         }
-        let duration = deadline.checked_sub(now)
+        let duration = deadline
+            .checked_sub(now)
             .unwrap_or_else(|| panic_with_error!(&env, Error::InvalidDeadline));
         if duration > MAX_REQUEST_DURATION_SECONDS {
             panic_with_error!(&env, Error::DeadlineTooFar);
         }
         let buyer_count_key = DataKey::BuyerActiveRequests(buyer.clone());
-        let buyer_count: u32 = env.storage().persistent().get(&buyer_count_key).unwrap_or(0);
+        let buyer_count: u32 = env
+            .storage()
+            .persistent()
+            .get(&buyer_count_key)
+            .unwrap_or(0);
         if buyer_count >= MAX_ACTIVE_REQUESTS_PER_BUYER {
             panic_with_error!(&env, Error::BuyerRequestLimit);
         }
 
-        let commitment: ServiceCommitment = env.storage()
+        let commitment: ServiceCommitment = env
+            .storage()
             .persistent()
             .get(&DataKey::Commitment(commitment_id))
-            .unwrap_or_else(|| {
-                panic_with_error!(&env, Error::CommitmentNotFound)
-            });
+            .unwrap_or_else(|| panic_with_error!(&env, Error::CommitmentNotFound));
         Self::extend_persistent_ttl(&env, &DataKey::Commitment(commitment_id));
 
         if !commitment.active {
             panic_with_error!(&env, Error::CommitmentInactive);
         }
 
-        let mut seller_info =
-            Self::get_seller_info(&env, &commitment.seller);
+        let mut seller_info = Self::get_seller_info(&env, &commitment.seller);
 
-        let available = seller_info.total_bond
+        let available = seller_info
+            .total_bond
             .checked_sub(seller_info.locked_bond)
             .unwrap_or_else(|| panic_with_error!(&env, Error::ArithmeticError));
 
@@ -414,11 +421,13 @@ impl OrbitGuard {
             panic_with_error!(&env, Error::InsufficientAvailableBond);
         }
 
-        seller_info.locked_bond = seller_info.locked_bond
+        seller_info.locked_bond = seller_info
+            .locked_bond
             .checked_add(commitment.bond_per_request)
             .unwrap_or_else(|| panic_with_error!(&env, Error::ArithmeticError));
 
-        let request_id: u64 = env.storage()
+        let request_id: u64 = env
+            .storage()
             .instance()
             .get(&DataKey::NextRequestId)
             .unwrap_or_else(|| panic_with_error!(&env, Error::NotInitialized));
@@ -450,13 +459,23 @@ impl OrbitGuard {
 
         let request_key = DataKey::Request(request_id);
         env.storage().persistent().set(&request_key, &request);
-        let next_buyer_count = buyer_count.checked_add(1)
+        let next_buyer_count = buyer_count
+            .checked_add(1)
             .unwrap_or_else(|| panic_with_error!(&env, Error::CounterOverflow));
-        env.storage().persistent().set(&buyer_count_key, &next_buyer_count);
+        env.storage()
+            .persistent()
+            .set(&buyer_count_key, &next_buyer_count);
         Self::extend_request_related_ttl(&env, &request);
-        Self::emit(&env, "request_open", request.buyer.clone(), request_id, request.reserved_bond);
+        Self::emit(
+            &env,
+            "request_open",
+            request.buyer.clone(),
+            request_id,
+            request.reserved_bond,
+        );
 
-        env.storage().instance()
+        env.storage()
+            .instance()
             .set(&DataKey::NextRequestId, &next_id);
 
         request_id
@@ -464,20 +483,14 @@ impl OrbitGuard {
 
     // DELIVERY EVIDENCE AND REVIEW
 
-    pub fn submit_evidence(
-        env: Env,
-        seller: Address,
-        request_id: u64,
-        evidence_hash: BytesN<32>,
-    ) {
+    pub fn submit_evidence(env: Env, seller: Address, request_id: u64, evidence_hash: BytesN<32>) {
         Self::require_initialized(&env);
 
-        let mut request: ProtectedRequest = env.storage()
+        let mut request: ProtectedRequest = env
+            .storage()
             .persistent()
             .get(&DataKey::Request(request_id))
-            .unwrap_or_else(|| {
-                panic_with_error!(&env, Error::RequestNotFound)
-            });
+            .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
 
         seller.require_auth();
 
@@ -507,18 +520,23 @@ impl OrbitGuard {
         let key = DataKey::Request(request_id);
         env.storage().persistent().set(&key, &request);
         Self::extend_request_related_ttl(&env, &request);
-        Self::emit(&env, "evidence_submit", seller, request_id, request.reserved_bond);
+        Self::emit(
+            &env,
+            "evidence_submit",
+            seller,
+            request_id,
+            request.reserved_bond,
+        );
     }
 
     pub fn accept_delivery(env: Env, buyer: Address, request_id: u64) {
         Self::require_initialized(&env);
 
-        let mut request: ProtectedRequest = env.storage()
+        let mut request: ProtectedRequest = env
+            .storage()
             .persistent()
             .get(&DataKey::Request(request_id))
-            .unwrap_or_else(|| {
-                panic_with_error!(&env, Error::RequestNotFound)
-            });
+            .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
 
         buyer.require_auth();
 
@@ -530,25 +548,32 @@ impl OrbitGuard {
             panic_with_error!(&env, Error::EvidenceNotSubmitted);
         }
 
-        let review_deadline = request.review_deadline
+        let review_deadline = request
+            .review_deadline
             .unwrap_or_else(|| panic_with_error!(&env, Error::EvidenceNotSubmitted));
 
         if env.ledger().timestamp() > review_deadline {
             panic_with_error!(&env, Error::ReviewPeriodExpired);
         }
 
-        Self::close_request(&env, &mut request, RequestClosure::BuyerAccepted, buyer, 0, "delivery_accept");
+        Self::close_request(
+            &env,
+            &mut request,
+            RequestClosure::BuyerAccepted,
+            buyer,
+            0,
+            "delivery_accept",
+        );
     }
 
     pub fn challenge_delivery(env: Env, buyer: Address, request_id: u64) {
         Self::require_initialized(&env);
 
-        let mut request: ProtectedRequest = env.storage()
+        let mut request: ProtectedRequest = env
+            .storage()
             .persistent()
             .get(&DataKey::Request(request_id))
-            .unwrap_or_else(|| {
-                panic_with_error!(&env, Error::RequestNotFound)
-            });
+            .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
 
         buyer.require_auth();
 
@@ -560,14 +585,17 @@ impl OrbitGuard {
             panic_with_error!(&env, Error::EvidenceNotSubmitted);
         }
 
-        let review_deadline = request.review_deadline
+        let review_deadline = request
+            .review_deadline
             .unwrap_or_else(|| panic_with_error!(&env, Error::EvidenceNotSubmitted));
 
         if env.ledger().timestamp() > review_deadline {
             panic_with_error!(&env, Error::ReviewPeriodExpired);
         }
 
-        let response_deadline = env.ledger().timestamp()
+        let response_deadline = env
+            .ledger()
+            .timestamp()
             .checked_add(DISPUTE_RESPONSE_PERIOD_SECONDS)
             .unwrap_or_else(|| panic_with_error!(&env, Error::ArithmeticError));
 
@@ -577,14 +605,22 @@ impl OrbitGuard {
         let key = DataKey::Request(request_id);
         env.storage().persistent().set(&key, &request);
         Self::extend_request_related_ttl(&env, &request);
-        Self::emit(&env, "dispute_open", buyer, request_id, request.reserved_bond);
+        Self::emit(
+            &env,
+            "dispute_open",
+            buyer,
+            request_id,
+            request.reserved_bond,
+        );
     }
 
     // BUYER MAY ESCALATE A MISSED DELIVERY DEADLINE; NO AUTOMATIC SLASH OCCURS.
     pub fn open_deadline_dispute(env: Env, buyer: Address, request_id: u64) {
         Self::require_initialized(&env);
         buyer.require_auth();
-        let mut request: ProtectedRequest = env.storage().persistent()
+        let mut request: ProtectedRequest = env
+            .storage()
+            .persistent()
             .get(&DataKey::Request(request_id))
             .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
         if buyer != request.buyer {
@@ -597,14 +633,28 @@ impl OrbitGuard {
         if now <= request.deadline {
             panic_with_error!(&env, Error::InvalidDeadline);
         }
-        let response_deadline = now.checked_add(DISPUTE_RESPONSE_PERIOD_SECONDS)
+        let expiry = request
+            .deadline
+            .checked_add(DISPUTE_RESPONSE_PERIOD_SECONDS)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::ArithmeticError));
+        if now > expiry {
+            panic_with_error!(&env, Error::SubmissionDeadlinePassed);
+        }
+        let response_deadline = now
+            .checked_add(DISPUTE_RESPONSE_PERIOD_SECONDS)
             .unwrap_or_else(|| panic_with_error!(&env, Error::ArithmeticError));
         request.response_deadline = Some(response_deadline);
         request.status = RequestStatus::Disputed;
         let key = DataKey::Request(request_id);
         env.storage().persistent().set(&key, &request);
         Self::extend_request_related_ttl(&env, &request);
-        Self::emit(&env, "deadline_dispute_open", buyer, request_id, request.reserved_bond);
+        Self::emit(
+            &env,
+            "deadline_dispute_open",
+            buyer,
+            request_id,
+            request.reserved_bond,
+        );
     }
 
     // SELLER DISPUTE RESPONSE
@@ -617,7 +667,8 @@ impl OrbitGuard {
     ) {
         Self::require_initialized(&env);
 
-        let mut request: ProtectedRequest = env.storage()
+        let mut request: ProtectedRequest = env
+            .storage()
             .persistent()
             .get(&DataKey::Request(request_id))
             .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
@@ -634,10 +685,11 @@ impl OrbitGuard {
             panic_with_error!(&env, Error::ResponseAlreadySubmitted);
         }
 
-        let response_deadline = request.response_deadline
+        let response_deadline = request
+            .response_deadline
             .unwrap_or_else(|| panic_with_error!(&env, Error::DisputeNotActive));
         if env.ledger().timestamp() > response_deadline {
-            panic_with_error!(&env, Error::DisputeResponseWindowActive);
+            panic_with_error!(&env, Error::DisputeResponseWindowExpired);
         }
 
         request.seller_response_hash = Some(response_hash);
@@ -659,7 +711,9 @@ impl OrbitGuard {
     ) {
         Self::require_initialized(&env);
 
-        let admin: Address = env.storage().instance()
+        let admin: Address = env
+            .storage()
+            .instance()
             .get(&DataKey::Admin)
             .unwrap_or_else(|| panic_with_error!(&env, Error::NotInitialized));
         arbitrator.require_auth();
@@ -667,7 +721,8 @@ impl OrbitGuard {
             panic_with_error!(&env, Error::UnauthorizedArbitrator);
         }
 
-        let mut request: ProtectedRequest = env.storage()
+        let mut request: ProtectedRequest = env
+            .storage()
             .persistent()
             .get(&DataKey::Request(request_id))
             .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
@@ -675,7 +730,8 @@ impl OrbitGuard {
         if request.status != RequestStatus::Disputed {
             panic_with_error!(&env, Error::DisputeNotActive);
         }
-        let response_deadline = request.response_deadline
+        let response_deadline = request
+            .response_deadline
             .unwrap_or_else(|| panic_with_error!(&env, Error::DisputeNotActive));
         if env.ledger().timestamp() <= response_deadline {
             panic_with_error!(&env, Error::DisputeResponseWindowActive);
@@ -687,32 +743,45 @@ impl OrbitGuard {
         // The arbitrator alone determines compensation after the response window.
         // Opening a dispute never transfers or slashes collateral.
         if buyer_compensation > 0 {
-            let token_address: Address = env.storage().instance()
+            let token_address: Address = env
+                .storage()
+                .instance()
                 .get(&DataKey::BondToken)
                 .unwrap_or_else(|| panic_with_error!(&env, Error::NotInitialized));
             let token_client = token::Client::new(&env, &token_address);
-            token_client.transfer(&env.current_contract_address(), &request.buyer, &buyer_compensation);
+            token_client.transfer(
+                &env.current_contract_address(),
+                &request.buyer,
+                &buyer_compensation,
+            );
         }
         request.resolved_compensation = Some(buyer_compensation);
         request.resolved_at = Some(env.ledger().timestamp());
-        Self::close_request(&env, &mut request, RequestClosure::Arbitrated, arbitrator, buyer_compensation, "dispute_resolve");
+        Self::close_request(
+            &env,
+            &mut request,
+            RequestClosure::Arbitrated,
+            arbitrator,
+            buyer_compensation,
+            "dispute_resolve",
+        );
     }
 
     pub fn finalize_unchallenged(env: Env, request_id: u64) {
         Self::require_initialized(&env);
 
-        let mut request: ProtectedRequest = env.storage()
+        let mut request: ProtectedRequest = env
+            .storage()
             .persistent()
             .get(&DataKey::Request(request_id))
-            .unwrap_or_else(|| {
-                panic_with_error!(&env, Error::RequestNotFound)
-            });
+            .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
 
         if request.status != RequestStatus::Submitted {
             panic_with_error!(&env, Error::EvidenceNotSubmitted);
         }
 
-        let review_deadline = request.review_deadline
+        let review_deadline = request
+            .review_deadline
             .unwrap_or_else(|| panic_with_error!(&env, Error::EvidenceNotSubmitted));
 
         if env.ledger().timestamp() <= review_deadline {
@@ -720,7 +789,14 @@ impl OrbitGuard {
         }
 
         let actor = request.seller.clone();
-        Self::close_request(&env, &mut request, RequestClosure::UnchallengedFinalization, actor, 0, "request_finalize");
+        Self::close_request(
+            &env,
+            &mut request,
+            RequestClosure::UnchallengedFinalization,
+            actor,
+            0,
+            "request_finalize",
+        );
     }
 
     // RELEASE PROTECTED REQUEST
@@ -728,12 +804,11 @@ impl OrbitGuard {
     pub fn release_request(env: Env, request_id: u64) {
         Self::require_initialized(&env);
 
-        let mut request: ProtectedRequest = env.storage()
+        let mut request: ProtectedRequest = env
+            .storage()
             .persistent()
             .get(&DataKey::Request(request_id))
-            .unwrap_or_else(|| {
-                panic_with_error!(&env, Error::RequestNotFound)
-            });
+            .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
 
         if request.status != RequestStatus::Active {
             panic_with_error!(&env, Error::RequestNotActive);
@@ -743,26 +818,77 @@ impl OrbitGuard {
         request.seller.require_auth();
 
         let actor = request.buyer.clone();
-        Self::close_request(&env, &mut request, RequestClosure::MutualRelease, actor, 0, "request_release");
+        Self::close_request(
+            &env,
+            &mut request,
+            RequestClosure::MutualRelease,
+            actor,
+            0,
+            "request_release",
+        );
     }
 
     // Anyone may release stale Active collateral after the deadline and dispute grace period.
     // This path never compensates either party; it only prevents indefinite bond locking.
     pub fn expire_active_request(env: Env, request_id: u64) {
         Self::require_initialized(&env);
-        let mut request: ProtectedRequest = env.storage().persistent()
+        let mut request: ProtectedRequest = env
+            .storage()
+            .persistent()
             .get(&DataKey::Request(request_id))
             .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
         if request.status != RequestStatus::Active {
             panic_with_error!(&env, Error::RequestNotActive);
         }
-        let expiry = request.deadline.checked_add(DISPUTE_RESPONSE_PERIOD_SECONDS)
+        let expiry = request
+            .deadline
+            .checked_add(DISPUTE_RESPONSE_PERIOD_SECONDS)
             .unwrap_or_else(|| panic_with_error!(&env, Error::ArithmeticError));
         if env.ledger().timestamp() <= expiry {
             panic_with_error!(&env, Error::InvalidDeadline);
         }
         let actor = request.seller.clone();
-        Self::close_request(&env, &mut request, RequestClosure::DeadlineExpired, actor, 0, "request_expire");
+        Self::close_request(
+            &env,
+            &mut request,
+            RequestClosure::DeadlineExpired,
+            actor,
+            0,
+            "request_expire",
+        );
+    }
+
+    // Permissionless exit for disputed requests after the arbitration grace period.
+    // Releases locked collateral with zero compensation; admin arbitration remains
+    // available until a timeout or admin resolution closes the request.
+    pub fn expire_disputed_request(env: Env, request_id: u64) {
+        Self::require_initialized(&env);
+        let mut request: ProtectedRequest = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Request(request_id))
+            .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
+        if request.status != RequestStatus::Disputed {
+            panic_with_error!(&env, Error::DisputeNotActive);
+        }
+        let response_deadline = request
+            .response_deadline
+            .unwrap_or_else(|| panic_with_error!(&env, Error::DisputeNotActive));
+        let timeout_at = response_deadline
+            .checked_add(DISPUTE_RESOLUTION_GRACE_SECONDS)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::ArithmeticError));
+        if env.ledger().timestamp() <= timeout_at {
+            panic_with_error!(&env, Error::DisputeArbitrationGraceActive);
+        }
+        let actor = request.seller.clone();
+        Self::close_request(
+            &env,
+            &mut request,
+            RequestClosure::DisputeTimeout,
+            actor,
+            0,
+            "dispute_timeout",
+        );
     }
 
     pub fn get_buyer_active_requests(env: Env, buyer: Address) -> u32 {
@@ -798,29 +924,94 @@ impl OrbitGuard {
         Self::get_seller_info(&env, &seller)
     }
 
-    pub fn get_commitment(
-        env: Env,
-        commitment_id: u64,
-    ) -> ServiceCommitment {
+    pub fn get_commitment(env: Env, commitment_id: u64) -> ServiceCommitment {
         let key = DataKey::Commitment(commitment_id);
-        let value = env.storage().persistent()
+        let value = env
+            .storage()
+            .persistent()
             .get(&key)
-            .unwrap_or_else(|| {
-                panic_with_error!(&env, Error::CommitmentNotFound)
-            });
+            .unwrap_or_else(|| panic_with_error!(&env, Error::CommitmentNotFound));
         Self::extend_persistent_ttl(&env, &key);
         value
     }
 
     pub fn get_request(env: Env, request_id: u64) -> ProtectedRequest {
         let key = DataKey::Request(request_id);
-        let value = env.storage().persistent()
+        let value = env
+            .storage()
+            .persistent()
             .get(&key)
-            .unwrap_or_else(|| {
-                panic_with_error!(&env, Error::RequestNotFound)
-            });
+            .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
         Self::extend_request_related_ttl(&env, &value);
         value
+    }
+
+    // Permissionless TTL-only maintenance. These functions never modify balances,
+    // commitments, request status, closures, or any other financial state. They
+    // cannot extend archived entries; those require an external footprint restore.
+    pub fn refresh_seller_ttl(env: Env, seller: Address) {
+        Self::require_initialized(&env);
+        let key = DataKey::Seller(seller);
+        if !env.storage().persistent().has(&key) {
+            panic_with_error!(&env, Error::NotRegistered);
+        }
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
+    }
+
+    pub fn refresh_commitment_ttl(env: Env, commitment_id: u64) {
+        Self::require_initialized(&env);
+        let key = DataKey::Commitment(commitment_id);
+        if !env.storage().persistent().has(&key) {
+            panic_with_error!(&env, Error::CommitmentNotFound);
+        }
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
+    }
+
+    pub fn refresh_request_ttl(env: Env, request_id: u64) {
+        Self::require_initialized(&env);
+        let key = DataKey::Request(request_id);
+        let request: ProtectedRequest = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::RequestNotFound));
+        Self::extend_request_related_ttl(&env, &request);
+        let closure_key = DataKey::Closure(request_id);
+        if env.storage().persistent().has(&closure_key) {
+            env.storage().persistent().extend_ttl(
+                &closure_key,
+                PERSISTENT_TTL_THRESHOLD,
+                PERSISTENT_TTL_EXTEND_TO,
+            );
+        }
+    }
+
+    pub fn refresh_closure_ttl(env: Env, request_id: u64) {
+        Self::require_initialized(&env);
+        let key = DataKey::Closure(request_id);
+        if !env.storage().persistent().has(&key) {
+            panic_with_error!(&env, Error::InvalidClosure);
+        }
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
+        if let Some(request) = env
+            .storage()
+            .persistent()
+            .get::<_, ProtectedRequest>(&DataKey::Request(request_id))
+        {
+            Self::extend_request_related_ttl(&env, &request);
+        }
     }
 
     // INTERNAL HELPERS
@@ -833,10 +1024,9 @@ impl OrbitGuard {
     }
 
     fn extend_instance_ttl(env: &Env) {
-        env.storage().instance().extend_ttl(
-            INSTANCE_TTL_THRESHOLD,
-            INSTANCE_TTL_EXTEND_TO,
-        );
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
     }
 
     fn extend_persistent_ttl(env: &Env, key: &DataKey) {
@@ -855,7 +1045,8 @@ impl OrbitGuard {
             actor,
             object_id,
             amount,
-        }.publish(env);
+        }
+        .publish(env);
     }
 
     fn close_request(
@@ -869,15 +1060,20 @@ impl OrbitGuard {
         if request.status == RequestStatus::Released {
             panic_with_error!(env, Error::InvalidClosure);
         }
+        if compensation < 0 || compensation > request.reserved_bond {
+            panic_with_error!(env, Error::InvalidCompensation);
+        }
         let mut seller_info = Self::get_seller_info(env, &request.seller);
         if request.reserved_bond > seller_info.locked_bond {
             panic_with_error!(env, Error::InsufficientLockedBond);
         }
-        seller_info.locked_bond = seller_info.locked_bond
+        seller_info.locked_bond = seller_info
+            .locked_bond
             .checked_sub(request.reserved_bond)
             .unwrap_or_else(|| panic_with_error!(env, Error::ArithmeticError));
         if compensation > 0 {
-            seller_info.total_bond = seller_info.total_bond
+            seller_info.total_bond = seller_info
+                .total_bond
                 .checked_sub(compensation)
                 .unwrap_or_else(|| panic_with_error!(env, Error::ArithmeticError));
         }
@@ -896,7 +1092,11 @@ impl OrbitGuard {
         request.status = RequestStatus::Released;
         let closure_key = DataKey::Closure(request.id);
         env.storage().persistent().set(&closure_key, &closure);
-        env.storage().persistent().extend_ttl(&closure_key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
+        env.storage().persistent().extend_ttl(
+            &closure_key,
+            PERSISTENT_TTL_THRESHOLD,
+            REQUEST_PERSISTENT_TTL_EXTEND_TO,
+        );
         let request_key = DataKey::Request(request.id);
         env.storage().persistent().set(&request_key, request);
         Self::extend_request_related_ttl(env, request);
@@ -935,12 +1135,16 @@ impl OrbitGuard {
 
     fn get_seller_info(env: &Env, seller: &Address) -> SellerInfo {
         let key = DataKey::Seller(seller.clone());
-        let info = env.storage().persistent()
+        let info = env
+            .storage()
+            .persistent()
             .get(&key)
-            .unwrap_or_else(|| {
-                panic_with_error!(env, Error::NotRegistered)
-            });
-        env.storage().persistent().extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, REQUEST_PERSISTENT_TTL_EXTEND_TO);
+            .unwrap_or_else(|| panic_with_error!(env, Error::NotRegistered));
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_TTL_THRESHOLD,
+            REQUEST_PERSISTENT_TTL_EXTEND_TO,
+        );
         info
     }
 }

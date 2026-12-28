@@ -8,9 +8,9 @@ import type {
 import { BOND_TOKEN_ID, CONTRACT_ID } from '../contract/config';
 
 export const DAY_SECONDS = 86_400n;
-export const REVIEW_PERIOD_SECONDS = 7n * DAY_SECONDS;
-export const RESPONSE_PERIOD_SECONDS = 3n * DAY_SECONDS;
-export const ARBITRATION_GRACE_SECONDS = 3n * DAY_SECONDS;
+export const REVIEW_PERIOD_SECONDS = 5n * DAY_SECONDS;
+export const RESPONSE_PERIOD_SECONDS = 2n * DAY_SECONDS;
+export const ARBITRATION_GRACE_SECONDS = 1n * DAY_SECONDS;
 export const MAX_REQUEST_DURATION_SECONDS = 30n * DAY_SECONDS;
 export const MAX_ACTIVE_REQUESTS_PER_BUYER = 5;
 
@@ -127,12 +127,12 @@ export const REQUEST_STATUS_GUIDE: Record<
   Submitted: {
     label: 'Submitted',
     description:
-      'Evidence has been submitted. The buyer has a 7-day review period to accept delivery or open a challenge.',
+      'Evidence has been submitted. The buyer has a 5-day review period to accept delivery or open a challenge.',
   },
   Disputed: {
     label: 'Disputed',
     description:
-      'A challenge or missed-deadline dispute is open. The seller has a 3-day response window, after which the administrator arbitrator may resolve it; a further 3-day grace period precedes permissionless timeout.',
+      'A challenge or missed-deadline dispute is open. The seller has a 2-day response window through response_deadline, after which the administrator arbitrator may resolve it; a further 1-day grace period precedes permissionless timeout.',
   },
   Released: {
     label: 'Released',
@@ -147,13 +147,13 @@ export const CLOSURE_GUIDE: Record<
 > = {
   BuyerAccepted: {
     label: 'BuyerAccepted',
-    trigger: 'Buyer accepts submitted evidence during the 7-day review period.',
+    trigger: 'Buyer accepts submitted evidence during the 5-day review period.',
     compensation: '0 XLM — no token transfer; seller bond is unlocked.',
     functionName: 'accept_delivery',
   },
   UnchallengedFinalization: {
     label: 'UnchallengedFinalization',
-    trigger: 'Anyone closes a submitted request after the 7-day review period ends without a buyer challenge.',
+    trigger: 'Anyone closes a submitted request after the 5-day review period ends without a buyer challenge.',
     compensation: '0 XLM — seller bond is unlocked.',
     functionName: 'finalize_unchallenged',
   },
@@ -165,19 +165,19 @@ export const CLOSURE_GUIDE: Record<
   },
   Arbitrated: {
     label: 'Arbitrated',
-    trigger: 'The configured administrator resolves a Disputed request after the seller response window ends.',
+    trigger: 'The configured administrator resolves a Disputed request after the 2-day seller response window ends.',
     compensation: '0 to reserved_bond XLM, as determined by the administrator; transferred from the contract to the buyer when greater than zero.',
     functionName: 'resolve_dispute',
   },
   DeadlineExpired: {
     label: 'DeadlineExpired',
-    trigger: 'Anyone expires an Active request after deadline + 3 days.',
+    trigger: 'Anyone expires an Active request after deadline + 2 days.',
     compensation: '0 XLM — seller bond is unlocked.',
     functionName: 'expire_active_request',
   },
   DisputeTimeout: {
     label: 'DisputeTimeout',
-    trigger: 'Anyone expires a Disputed request after response_deadline + 3 days.',
+    trigger: 'Anyone expires a Disputed request after response_deadline + 1 day.',
     compensation: '0 XLM — seller bond is unlocked.',
     functionName: 'expire_disputed_request',
   },
@@ -272,7 +272,7 @@ export const CONTRACT_FUNCTIONS: FunctionDoc[] = [
     signature: 'submit_evidence(seller, request_id, evidence_hash)',
     auth: 'request seller',
     category: 'Requests & delivery',
-    summary: 'Stores a 32-byte evidence hash, submitted_at and review_deadline = now + 7 days; changes Active -> Submitted.',
+    summary: 'Stores a 32-byte evidence hash, submitted_at and review_deadline = now + 5 days; changes Active -> Submitted.',
   },
   {
     name: 'accept_delivery',
@@ -286,14 +286,14 @@ export const CONTRACT_FUNCTIONS: FunctionDoc[] = [
     signature: 'challenge_delivery(buyer, request_id)',
     auth: 'request buyer',
     category: 'Disputes & expiry',
-    summary: 'During the review period, moves Submitted -> Disputed and sets response_deadline = now + 3 days.',
+    summary: 'During the review period, moves Submitted -> Disputed and sets response_deadline = now + 2 days.',
   },
   {
     name: 'finalize_unchallenged',
     signature: 'finalize_unchallenged(request_id)',
     auth: 'permissionless',
     category: 'Requests & delivery',
-    summary: 'After the 7-day review period ends with no challenge, closes as UnchallengedFinalization with zero compensation.',
+    summary: 'After the 5-day review period ends with no challenge, closes as UnchallengedFinalization with zero compensation.',
   },
   {
     name: 'release_request',
@@ -321,35 +321,35 @@ export const CONTRACT_FUNCTIONS: FunctionDoc[] = [
     signature: 'open_deadline_dispute(buyer, request_id)',
     auth: 'request buyer',
     category: 'Disputes & expiry',
-    summary: 'For an Active request, allowed only while deadline < now <= deadline + 3 days. Moves to Disputed and sets response_deadline = now + 3 days.',
+    summary: 'For an Active request, allowed only while deadline < now <= deadline + 2 days. Moves to Disputed and sets response_deadline = now + 2 days.',
   },
   {
     name: 'submit_dispute_response',
     signature: 'submit_dispute_response(seller, request_id, response_hash)',
     auth: 'request seller',
     category: 'Disputes & expiry',
-    summary: 'Stores one seller response hash during the 3-day response window. Does not change status or response_deadline.',
+    summary: 'Stores one seller response hash during the 2-day response window through response_deadline. Does not change status or response_deadline.',
   },
   {
     name: 'resolve_dispute',
     signature: 'resolve_dispute(arbitrator, request_id, buyer_compensation)',
     auth: 'configured admin',
     category: 'Disputes & expiry',
-    summary: 'After response_deadline, awards 0..=reserved_bond to the buyer, transfers compensation if > 0, records resolved fields, and closes as Arbitrated.',
+    summary: 'After response_deadline (including during the 1-day arbitration grace period and while the request remains Disputed), awards 0..=reserved_bond to the buyer, transfers compensation if > 0, records resolved fields, and closes as Arbitrated.',
   },
   {
     name: 'expire_active_request',
     signature: 'expire_active_request(request_id)',
     auth: 'permissionless',
     category: 'Disputes & expiry',
-    summary: 'When Active and now > deadline + 3 days, closes as DeadlineExpired with zero compensation.',
+    summary: 'When Active and now > deadline + 2 days, closes as DeadlineExpired with zero compensation.',
   },
   {
     name: 'expire_disputed_request',
     signature: 'expire_disputed_request(request_id)',
     auth: 'permissionless',
     category: 'Disputes & expiry',
-    summary: 'When Disputed and now > response_deadline + 3 days, closes as DisputeTimeout with zero compensation.',
+    summary: 'When Disputed and now > response_deadline + 1 day, closes as DisputeTimeout with zero compensation.',
   },
   {
     name: 'get_request_closure',
@@ -442,7 +442,7 @@ export const ERROR_DOCS: { code: number; name: string; meaning: string }[] = [
   { code: 14, name: 'InvalidDeadline', meaning: 'Deadline invalid for the current request state (e.g. open_request deadline not in the future, deadline dispute opened at or before the deadline, or expiry attempted too early).' },
   { code: 15, name: 'EvidenceAlreadySubmitted', meaning: 'Evidence submission attempted when status is not Active.' },
   { code: 16, name: 'EvidenceNotSubmitted', meaning: 'Accept/challenge/finalize attempted without submitted evidence.' },
-  { code: 17, name: 'SubmissionDeadlinePassed', meaning: 'Evidence submitted after deadline, or deadline dispute opened after deadline + 3 days.' },
+  { code: 17, name: 'SubmissionDeadlinePassed', meaning: 'Evidence submitted after deadline, or deadline dispute opened after deadline + 2 days.' },
   { code: 18, name: 'ReviewPeriodActive', meaning: 'finalize_unchallenged called at or before review_deadline.' },
   { code: 19, name: 'UnauthorizedBuyer', meaning: 'Buyer argument does not match request.buyer.' },
   { code: 20, name: 'ReviewPeriodExpired', meaning: 'Accept/challenge attempted after review_deadline.' },
@@ -456,7 +456,7 @@ export const ERROR_DOCS: { code: number; name: string; meaning: string }[] = [
   { code: 28, name: 'CounterOverflow', meaning: 'BuyerActiveRequests counter overflowed.' },
   { code: 29, name: 'InvalidClosure', meaning: 'Closure missing, or close attempted on an already Released request.' },
   { code: 30, name: 'DisputeResponseWindowExpired', meaning: 'submit_dispute_response called after response_deadline.' },
-  { code: 31, name: 'DisputeArbitrationGraceActive', meaning: 'expire_disputed_request called at or before response_deadline + 3 days.' },
+  { code: 31, name: 'DisputeArbitrationGraceActive', meaning: 'expire_disputed_request called at or before response_deadline + 1 day.' },
 ];
 
 export const CONTRACT_FACTS = {

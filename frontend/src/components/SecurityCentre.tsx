@@ -273,13 +273,15 @@ export default function SecurityCentre({ data, onOpenDocs, onOpenExplorer }: Pro
           </p>
           <ul>
             <li>
-              The administrator cannot resolve during the 3-day seller response window (error #23).
+              The administrator cannot resolve during the 2-day seller response window through{' '}
+              <span className="mono">response_deadline</span> (error #23).
             </li>
             <li>
-              The administrator may resolve after the response window while the request remains
-              Disputed. The permissionless expiry path becomes available after a further 3-day
-              grace period; whichever transaction executes first closes the request and the other
-              then fails because the status is no longer Disputed.
+              The administrator may resolve after the response deadline while the request remains
+              Disputed, including during the 1-day arbitration grace period. The permissionless
+              expiry path becomes available after that grace period; whichever transaction
+              executes first closes the request and the other then fails because the status is no
+              longer Disputed.
             </li>
             <li>
               This is a centralized trust assumption: users rely on the administrator to act
@@ -311,13 +313,13 @@ export default function SecurityCentre({ data, onOpenDocs, onOpenExplorer }: Pro
                   <td>Buyer-set, max 30 days</td>
                   <td>
                     Evidence may be submitted while <span className="mono">now ≤ deadline</span>.
-                    After the deadline an Active request can be disputed by the buyer for up to
-                    3 days.
+                    After the deadline an Active request can be disputed by the buyer while{' '}
+                    <span className="mono">deadline &lt; now ≤ deadline + 2 days</span>.
                   </td>
                 </tr>
                 <tr>
                   <td>Buyer review</td>
-                  <td>7 days after evidence submission</td>
+                  <td>5 days after evidence submission</td>
                   <td>
                     Buyer may accept or challenge while{' '}
                     <span className="mono">now ≤ review_deadline</span>. After it, anyone can
@@ -326,27 +328,28 @@ export default function SecurityCentre({ data, onOpenDocs, onOpenExplorer }: Pro
                 </tr>
                 <tr>
                   <td>Seller dispute response</td>
-                  <td>3 days from dispute opening</td>
+                  <td>2 days from dispute opening</td>
                   <td>
                     One response hash while <span className="mono">now ≤ response_deadline</span>.
-                    Arbitration is blocked until after this deadline.
+                    Arbitration is blocked through the exact response deadline and becomes
+                    available only after it.
                   </td>
                 </tr>
                 <tr>
                   <td>Arbitration grace</td>
-                  <td>3 days after response deadline</td>
+                  <td>1 day after response deadline</td>
                   <td>
                     Admin may still resolve; permissionless{' '}
                     <span className="mono">expire_disputed_request</span> is blocked until{' '}
-                    <span className="mono">now &gt; response_deadline + 3 days</span>.
+                    <span className="mono">now &gt; response_deadline + 1 day</span>.
                   </td>
                 </tr>
                 <tr>
                   <td>Active request expiry</td>
-                  <td>After deadline + 3 days</td>
+                  <td>After deadline + 2 days</td>
                   <td>
                     Anyone may call <span className="mono">expire_active_request</span> strictly
-                    after <span className="mono">deadline + 3 days</span>; closes with zero
+                    after <span className="mono">deadline + 2 days</span>; closes with zero
                     compensation.
                   </td>
                 </tr>

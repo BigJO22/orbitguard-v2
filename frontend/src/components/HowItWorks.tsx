@@ -101,12 +101,12 @@ const STAGES: Stage[] = [
     functions: ['submit_evidence(seller, request_id, evidence_hash)'],
     stateChanges: [
       'Requires status Active and ledger time <= deadline.',
-      'Stores evidence_hash, submitted_at = now and review_deadline = now + 7 days.',
+      'Stores evidence_hash, submitted_at = now and review_deadline = now + 5 days.',
       'Moves request status to Submitted.',
       'Emits OrbitEvent action evidence_submit.',
     ],
     branch:
-      'If the seller never submits by the deadline, the request stays Active. The buyer may open a missed-deadline dispute only while deadline < now <= deadline + 3 days; after that anyone can expire the request.',
+      'If the seller never submits by the deadline, the request stays Active. The buyer may open a missed-deadline dispute only while deadline < now <= deadline + 2 days; after that anyone can expire the request.',
   },
   {
     id: 'review',
@@ -114,7 +114,7 @@ const STAGES: Stage[] = [
     title: 'Buyer accepts or challenges delivery',
     short: 'Accept, challenge, or let review expire',
     happens:
-      'During the 7-day buyer review period after evidence submission, the buyer can accept the delivery or challenge it. If the buyer does neither, anyone can finalize the unchallenged request after the review deadline.',
+      'During the 5-day buyer review period after evidence submission, the buyer can accept the delivery or challenge it. If the buyer does neither, anyone can finalize the unchallenged request after the review deadline.',
     initiator: 'Buyer (or anyone after the review deadline for finalization)',
     authorization:
       'Required for accept_delivery and challenge_delivery (request buyer). finalize_unchallenged is permissionless and needs no wallet authorization.',
@@ -122,7 +122,7 @@ const STAGES: Stage[] = [
     functions: ['accept_delivery(buyer, request_id)', 'challenge_delivery(buyer, request_id)', 'finalize_unchallenged(request_id)'],
     stateChanges: [
       'accept_delivery: closes the request as BuyerAccepted with zero compensation; locked collateral is released.',
-      'challenge_delivery: moves Submitted -> Disputed and sets response_deadline = now + 3 days; emits dispute_open.',
+      'challenge_delivery: moves Submitted -> Disputed and sets response_deadline = now + 2 days; emits dispute_open.',
       'finalize_unchallenged (after review_deadline): closes as UnchallengedFinalization with zero compensation.',
     ],
     branch:
@@ -154,7 +154,7 @@ const STAGES: Stage[] = [
       'BuyerActiveRequests(buyer) is decremented when present; a closure event is emitted.',
     ],
     branch:
-      'Dispute path timing: seller has 3 days to submit one response_hash after the dispute opens. After response_deadline the administrator may resolve at any time while the request remains open; after response_deadline + 3 days (the 3-day arbitration grace period) anyone may call expire_disputed_request, which closes with zero compensation if the administrator has not resolved first.',
+      'Dispute path timing: the seller has 2 days to submit one response_hash after the dispute opens, through response_deadline. After response_deadline the administrator may resolve while the request remains open, including during the 1-day arbitration grace period; after response_deadline + 1 day anyone may call expire_disputed_request, which closes with zero compensation if the administrator has not resolved first.',
   },
 ];
 
@@ -257,15 +257,15 @@ export default function HowItWorks({ onReadDocs }: { onReadDocs?: () => void }) 
         </div>
         <div className="rule-grid">
           <div>
-            <strong>7 days</strong>
+            <strong>5 days</strong>
             <span>Buyer review period after evidence submission. Accept or challenge during it; afterwards anyone can finalize an unchallenged delivery.</span>
           </div>
           <div>
-            <strong>3 days</strong>
-            <span>Seller dispute response window after a challenge or missed-deadline dispute opens.</span>
+            <strong>2 days</strong>
+            <span>Deadline-dispute opening window after the delivery deadline, and seller dispute response window after a challenge or missed-deadline dispute opens.</span>
           </div>
           <div>
-            <strong>3 days</strong>
+            <strong>1 day</strong>
             <span>Arbitration grace period after the response deadline before permissionless dispute timeout is available.</span>
           </div>
           <div>

@@ -196,7 +196,7 @@ export default function DocumentationCentre({ onOpenExplorer, onOpenSecurity }: 
               <li>
                 <strong>Wait for delivery evidence.</strong> The seller may submit a 32-byte
                 evidence hash until the request deadline. The contract stores only the hash and
-                begins a 7-day buyer review period.
+                begins a 5-day buyer review period.
               </li>
               <li>
                 <strong>Review and respond.</strong> During the review period (ledger time at or
@@ -211,19 +211,20 @@ export default function DocumentationCentre({ onOpenExplorer, onOpenSecurity }: 
                 <strong>If the seller misses the deadline.</strong> While the request is still{' '}
                 <span className="mono">Active</span>,{' '}
                 <span className="mono">open_deadline_dispute</span> is allowed only when{' '}
-                <span className="mono">deadline &lt; now ≤ deadline + 3 days</span>. After{' '}
-                <span className="mono">deadline + 3 days</span>, anyone may call{' '}
+                <span className="mono">deadline &lt; now ≤ deadline + 2 days</span>. After{' '}
+                <span className="mono">deadline + 2 days</span>, anyone may call{' '}
                 <span className="mono">expire_active_request</span>, which closes with zero
                 compensation.
               </li>
               <li>
-                <strong>If you opened a dispute.</strong> The seller has 3 days from the dispute
-                opening to submit one response hash. After{' '}
+                <strong>If you opened a dispute.</strong> The seller has 2 days from the dispute
+                opening to submit one response hash through{' '}
+                <span className="mono">response_deadline</span>. After{' '}
                 <span className="mono">response_deadline</span>, the administrator arbitrator may
                 call <span className="mono">resolve_dispute</span> and award{' '}
                 <span className="mono">0..=reserved_bond</span> to you. If the administrator does
                 not resolve, anyone may call <span className="mono">expire_disputed_request</span>{' '}
-                after a further 3-day grace period; that closes with zero compensation.
+                after a further 1-day grace period; that closes with zero compensation.
               </li>
             </ol>
             <div className="docs-callout">
@@ -244,13 +245,13 @@ export default function DocumentationCentre({ onOpenExplorer, onOpenSecurity }: 
               </li>
               <li>
                 <span className="mono">open_deadline_dispute</span> remains available at exactly{' '}
-                <span className="mono">deadline + 3 days</span> and fails only after that boundary
+                <span className="mono">deadline + 2 days</span> and fails only after that boundary
                 (error #17), because rejection requires{' '}
-                <span className="mono">now &gt; deadline + 3 days</span>.
+                <span className="mono">now &gt; deadline + 2 days</span>.
               </li>
               <li>
                 <span className="mono">expire_active_request</span> requires{' '}
-                <span className="mono">now &gt; deadline + 3 days</span>; at exactly the boundary it
+                <span className="mono">now &gt; deadline + 2 days</span>; at exactly the boundary it
                 fails with error #14.
               </li>
               <li>
@@ -296,7 +297,7 @@ export default function DocumentationCentre({ onOpenExplorer, onOpenSecurity }: 
                 your commitment, submit a 32-byte evidence hash with{' '}
                 <span className="mono">submit_evidence(seller, request_id, evidence_hash)</span>{' '}
                 while the request is <span className="mono">Active</span> and ledger time is at or
-                before the deadline. This stores the hash and starts the 7-day buyer review period.
+                before the deadline. This stores the hash and starts the 5-day buyer review period.
               </li>
               <li>
                 <strong>Respond to disputes.</strong> If the buyer challenges delivery or opens a
@@ -427,9 +428,9 @@ export default function DocumentationCentre({ onOpenExplorer, onOpenSecurity }: 
                   </tr>
                   <tr>
                     <td>Buyer review period</td>
-                    <td>7 days from evidence submission</td>
+                    <td>5 days from evidence submission</td>
                     <td>
-                      <span className="mono">review_deadline = submitted_at + 7 days</span>; accept or
+                      <span className="mono">review_deadline = submitted_at + 5 days</span>; accept or
                       challenge while <span className="mono">now ≤ review_deadline</span>
                     </td>
                   </tr>
@@ -442,39 +443,40 @@ export default function DocumentationCentre({ onOpenExplorer, onOpenSecurity }: 
                   </tr>
                   <tr>
                     <td>Deadline dispute window</td>
-                    <td>3 days after deadline</td>
+                    <td>2 days after deadline</td>
                     <td>
-                      <span className="mono">Active &amp;&amp; deadline &lt; now ≤ deadline + 3 days</span>
+                      <span className="mono">Active &amp;&amp; deadline &lt; now ≤ deadline + 2 days</span>
                     </td>
                   </tr>
                   <tr>
                     <td>Active request expiry</td>
-                    <td>After deadline + 3 days</td>
+                    <td>After deadline + 2 days</td>
                     <td>
-                      <span className="mono">Active &amp;&amp; now &gt; deadline + 3 days</span>
+                      <span className="mono">Active &amp;&amp; now &gt; deadline + 2 days</span>
                     </td>
                   </tr>
                   <tr>
                     <td>Seller dispute response</td>
-                    <td>3 days from dispute opening</td>
+                    <td>2 days from dispute opening</td>
                     <td>
-                      <span className="mono">response_deadline = opened_at + 3 days</span>; one
+                      <span className="mono">response_deadline = opened_at + 2 days</span>; one
                       response while <span className="mono">now ≤ response_deadline</span>
                     </td>
                   </tr>
                   <tr>
                     <td>Administrator arbitration</td>
-                    <td>After response window</td>
+                    <td>After response deadline</td>
                     <td>
-                      <span className="mono">Disputed &amp;&amp; now &gt; response_deadline</span>
+                      <span className="mono">Disputed &amp;&amp; now &gt; response_deadline</span>;
+                      may resolve during the 1-day grace period and while the request remains Disputed
                     </td>
                   </tr>
                   <tr>
                     <td>Arbitration grace period</td>
-                    <td>3 days after response deadline</td>
+                    <td>1 day after response deadline</td>
                     <td>
-                      Expiry requires <span className="mono">now &gt; response_deadline + 3 days</span>;
-                      administrator may still resolve during this period
+                      Expiry requires <span className="mono">now &gt; response_deadline + 1 day</span>;
+                      administrator may still resolve until expiry closes the request
                     </td>
                   </tr>
                 </tbody>
@@ -502,17 +504,17 @@ export default function DocumentationCentre({ onOpenExplorer, onOpenSecurity }: 
                 <strong>1 · Dispute opened</strong>
                 <span>
                   Status becomes <span className="mono">Disputed</span> and{' '}
-                  <span className="mono">response_deadline = opened_at + 3 days</span>. The
+                  <span className="mono">response_deadline = opened_at + 2 days</span>. The
                   reserved bond stays locked.
                 </span>
               </div>
               <div>
-                <strong>2 · Seller response window (3 days)</strong>
+                <strong>2 · Seller response window (2 days)</strong>
                 <span>
                   The seller may store one 32-byte <span className="mono">seller_response_hash</span>{' '}
                   while <span className="mono">now ≤ response_deadline</span>. The contract does
                   not validate the content behind the hash. Administrator resolution is blocked
-                  with error #23.
+                  with error #23 through the exact response deadline.
                 </span>
               </div>
               <div>
@@ -527,9 +529,10 @@ export default function DocumentationCentre({ onOpenExplorer, onOpenSecurity }: 
               <div>
                 <strong>4 · Grace period and permissionless timeout</strong>
                 <span>
-                  During the 3 days after <span className="mono">response_deadline</span>, the
-                  administrator can still resolve; expiration is blocked with error #31. Once{' '}
-                  <span className="mono">now &gt; response_deadline + 3 days</span>, anyone may call{' '}
+                  During the 1-day arbitration grace period after{' '}
+                  <span className="mono">response_deadline</span>, the administrator can still
+                  resolve; expiration is blocked with error #31. Once{' '}
+                  <span className="mono">now &gt; response_deadline + 1 day</span>, anyone may call{' '}
                   <span className="mono">expire_disputed_request</span>, closing as{' '}
                   <span className="mono">DisputeTimeout</span> with zero compensation.
                 </span>
