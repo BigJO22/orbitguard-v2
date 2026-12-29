@@ -38,6 +38,8 @@ jobs:
 
       - name: Build
         working-directory: frontend
+        env:
+          VITE_WALLETCONNECT_PROJECT_ID: ${{ vars.VITE_WALLETCONNECT_PROJECT_ID }}
         run: npm run build -- --mode pages
 
       - name: Configure Pages

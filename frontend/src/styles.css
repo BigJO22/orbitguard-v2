@@ -1427,6 +1427,71 @@ select {
   gap: 0.45rem;
 }
 
+.wallet-mobile-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.9rem;
+  border: 1px solid var(--lilac-border);
+  border-radius: var(--radius);
+  background: var(--lilac-soft);
+}
+
+.wallet-mobile-callout-direct {
+  border-color: #b7e4d3;
+  background: var(--success-soft);
+}
+
+.wallet-bridge-tag {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.wallet-bridge-tag-direct {
+  color: var(--success);
+}
+
+.wallet-bridge-tag-wc {
+  color: var(--lilac-deep);
+}
+
+.wallet-mobile-continue {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.65rem 1rem;
+  border: 1px solid var(--navy);
+  border-radius: var(--radius);
+  background: var(--navy);
+  color: var(--white);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.wallet-mobile-continue:hover:not(:disabled) {
+  background: var(--navy-2);
+  border-color: var(--navy-2);
+}
+
+.wallet-mobile-continue:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.wallet-mobile-continue:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.wallet-mobile-callout small {
+  color: var(--ink-muted);
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
 .wallet-option {
   width: 100%;
   display: flex;
@@ -1512,6 +1577,20 @@ button.wallet-option:disabled {
 .wallet-badge-web {
   background: var(--lilac-soft);
   color: var(--lilac-deep);
+}
+
+.wallet-badge-direct {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.wallet-badge-wc {
+  background: var(--lilac-soft);
+  color: var(--lilac-deep);
+}
+
+.wallet-option-wc {
+  border-style: dashed;
 }
 
 .wallet-install {

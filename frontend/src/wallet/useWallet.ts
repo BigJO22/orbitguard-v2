@@ -3,6 +3,11 @@ import { StrKey } from '@stellar/stellar-sdk';
 import { StellarWalletsKit } from '@creit.tech/stellar-wallets-kit/sdk';
 import { defaultModules } from '@creit.tech/stellar-wallets-kit/modules/utils';
 import {
+  WALLET_CONNECT_ID,
+  WalletConnectModule,
+  WalletConnectTargetChain,
+} from '@creit.tech/stellar-wallets-kit/modules/wallet-connect';
+import {
   KitEventType,
   Networks,
   type ISupportedWallet,
@@ -26,8 +31,16 @@ export interface WalletState {
   message: string | null;
 }
 
+export type WalletConnectionKind = 'direct-mobile' | 'injected' | 'web' | 'walletconnect';
+
 export interface WalletOption extends ISupportedWallet {
-  /** True for wallets that work through a web/QR bridge without a browser extension. */
+  /** How this wallet can be reached in the current environment. */
+  connectionKind: WalletConnectionKind;
+  /** Short, honest description of the connection path for the modal. */
+  connectionDetail: string;
+  /** True when this wallet can connect directly through a provider on mobile (no WalletConnect). */
+  supportsDirectMobile: boolean;
+  /** Kept for backwards compatibility: true for web/popup and WalletConnect options. */
   webBridge: boolean;
 }
 
@@ -56,24 +69,219 @@ const INITIAL: WalletState = {
  * Stellar-native modules supported by @creit.tech/stellar-wallets-kit@2.8.0.
  * `defaultModules()` also exposes MetaMask (a SEP-43 Snap) and multi-chain/EVM
  * bridges; those are deliberately excluded here so only Stellar wallets appear.
+ *
+ * All of the direct/injected Stellar modules below work through the wallet's
+ * own provider (extension or mobile in-app browser) with no WalletConnect
+ * Project ID. WalletConnect remains an optional bridge that is only added to
+ * the kit when VITE_WALLETCONNECT_PROJECT_ID is configured.
  */
 const SUPPORTED_STELLAR_WALLET_IDS = new Set([
   'varial',   // Varial (successor to Freighter)
-  'xbull',    // xBull (web/QR bridge)
+  'xbull',    // xBull (extension, web wallet, and xBull Mobile in-app bridge)
   'albedo',   // Albedo (web wallet)
   'rabet',    // Rabet
   'lobstr',   // LOBSTR
-  'hana',     // Hana Wallet
-  'scopuly',  // Scopuly
-  'ghostsig', // GHOSTSIG (SEP-43)
+  'hana',     // Hana Wallet (extension and mobile in-app provider)
+  'scopuly',  // Scopuly (extension and Scopuly Mobile in-app provider)
+  'ghostsig', // GHOSTSIG (SEP-43 web passkey wallet)
   'fordefi',  // Fordefi
+  'dcent',    // D'CENT (extension and mobile in-app provider)
+  'klever',   // Klever Wallet (extension and mobile in-app provider)
+  'onekey',   // OneKey Wallet (extension and mobile in-app provider)
+  'BitgetWallet', // Bitget Wallet (extension and mobile in-app provider)
+  'cactuslink', // Cactus Link (extension provider)
+  WALLET_CONNECT_ID, // Optional WalletConnect v2 bridge (Varial Mobile and other WC wallets)
 ]);
 
-const WEB_BRIDGE_IDS = new Set(['xbull', 'albedo', 'ghostsig']);
+/**
+ * Only these modules honour `skipRequestAccess: true` without opening a popup
+ * or starting an interactive connection, so only these are safe to restore or
+ * poll silently. Interactive modules (including xBull's bridge and popup web
+ * wallets) are never contacted until the user explicitly picks them.
+ */
+const SILENT_ADDRESS_IDS = new Set(['varial', 'scopuly', 'dcent', 'cactuslink']);
 
-const STELLAR_MODULES = defaultModules({
-  filterBy: (module) => SUPPORTED_STELLAR_WALLET_IDS.has(module.productId),
-});
+type WindowWithWallets = Window & {
+  stellar?: { provider?: string; platform?: string; version?: string };
+  xBullSDK?: unknown;
+  webkit?: { messageHandlers?: { cordova_iab?: unknown } };
+  scopuly?: { isScopuly?: boolean; platform?: string };
+  hanaWallet?: { stellar?: unknown };
+  kleverWallet?: { stellar?: unknown };
+  $onekey?: { stellar?: unknown };
+  bitkeep?: { stellar?: unknown };
+  dcentStellarProvider?: unknown;
+};
+
+function walletWindow(): WindowWithWallets | null {
+  return typeof window === 'undefined' ? null : (window as WindowWithWallets);
+}
+
+function isMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent;
+  // iPadOS 13+ Safari reports a desktop "Macintosh" user agent.
+  const isIPadOs = /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || isIPadOs;
+}
+
+function hasXbullMobileBridge(win: WindowWithWallets | null): boolean {
+  if (!win) return false;
+  // This is the exact signal @creit.tech/xbull-wallet-connect@0.4.0 uses to
+  // pick xBull's native in-app bridge instead of opening the web wallet.
+  return Boolean(win.webkit?.messageHandlers?.cordova_iab) || (isMobileDevice() && Boolean(win.xBullSDK));
+}
+
+function hasScopulyMobileProvider(win: WindowWithWallets | null): boolean {
+  return Boolean(win?.scopuly?.isScopuly === true && win.scopuly.platform === 'mobile');
+}
+
+function hasDcentMobileProvider(win: WindowWithWallets | null): boolean {
+  return Boolean(win?.stellar?.provider === 'dcent' && win.stellar?.platform === 'mobile');
+}
+
+function describeWallet(wallet: ISupportedWallet): Pick<
+  WalletOption,
+  'connectionKind' | 'connectionDetail' | 'supportsDirectMobile' | 'webBridge'
+> {
+  const win = walletWindow();
+  const mobile = isMobileDevice();
+
+  switch (wallet.id) {
+    case WALLET_CONNECT_ID:
+      return {
+        connectionKind: 'walletconnect',
+        connectionDetail: 'Optional WalletConnect v2 bridge · QR / deep link · Testnet only',
+        supportsDirectMobile: false,
+        webBridge: true,
+      };
+    case 'albedo':
+      return {
+        connectionKind: 'web',
+        connectionDetail: 'Web wallet · browser popup · no WalletConnect',
+        supportsDirectMobile: false,
+        webBridge: true,
+      };
+    case 'ghostsig':
+      return {
+        connectionKind: 'web',
+        connectionDetail: 'Web passkey wallet · browser popup · no WalletConnect',
+        supportsDirectMobile: false,
+        webBridge: true,
+      };
+    case 'xbull': {
+      const directMobile = hasXbullMobileBridge(win);
+      if (directMobile) {
+        return {
+          connectionKind: 'direct-mobile',
+          connectionDetail: 'Direct in-app connection · xBull Mobile · no WalletConnect',
+          supportsDirectMobile: true,
+          webBridge: false,
+        };
+      }
+      if (win?.xBullSDK) {
+        return {
+          connectionKind: 'injected',
+          connectionDetail: 'xBull extension provider · no WalletConnect',
+          supportsDirectMobile: true,
+          webBridge: false,
+        };
+      }
+      return {
+        connectionKind: 'web',
+        connectionDetail: 'xBull web wallet · browser popup · no WalletConnect',
+        supportsDirectMobile: true,
+        webBridge: true,
+      };
+    }
+    case 'scopuly': {
+      const direct =
+        wallet.isAvailable && (wallet.isPlatformWrapper || hasScopulyMobileProvider(win));
+      return {
+        connectionKind: direct ? 'direct-mobile' : 'injected',
+        connectionDetail: direct
+          ? 'Direct in-app provider · Scopuly Mobile · no WalletConnect'
+          : 'Scopuly extension provider · no WalletConnect',
+        supportsDirectMobile: true,
+        webBridge: false,
+      };
+    }
+    case 'dcent': {
+      const direct =
+        wallet.isAvailable &&
+        (wallet.isPlatformWrapper ||
+          hasDcentMobileProvider(win) ||
+          (mobile && Boolean(win?.dcentStellarProvider)));
+      return {
+        connectionKind: direct ? 'direct-mobile' : 'injected',
+        connectionDetail: direct
+          ? "Direct in-app provider · D'CENT Mobile · no WalletConnect"
+          : "D'CENT extension provider · no WalletConnect",
+        supportsDirectMobile: true,
+        webBridge: false,
+      };
+    }
+    case 'hana':
+    case 'klever':
+    case 'onekey':
+    case 'BitgetWallet': {
+      const names: Record<string, string> = {
+        hana: 'Hana Wallet',
+        klever: 'Klever Wallet',
+        onekey: 'OneKey Wallet',
+        BitgetWallet: 'Bitget Wallet',
+      };
+      // These modules expose the wallet's injected provider but do not publish
+      // an isPlatformWrapper() hook. Only treat them as direct mobile when the
+      // real provider is present on a mobile device; never invent one.
+      const direct = wallet.isAvailable && (wallet.isPlatformWrapper || mobile);
+      return {
+        connectionKind: direct ? 'direct-mobile' : 'injected',
+        connectionDetail: direct
+          ? `Direct mobile provider detected · ${names[wallet.id]} · no WalletConnect`
+          : 'Browser extension provider · no WalletConnect',
+        supportsDirectMobile: true,
+        webBridge: false,
+      };
+    }
+    default:
+      return {
+        connectionKind: 'injected',
+        connectionDetail: 'Browser extension provider · no WalletConnect',
+        supportsDirectMobile: false,
+        webBridge: false,
+      };
+  }
+}
+
+const WALLETCONNECT_PROJECT_ID = import.meta.env.VITE_WALLETCONNECT_PROJECT_ID?.trim();
+
+function createWalletConnectModule(): WalletConnectModule | null {
+  if (!WALLETCONNECT_PROJECT_ID || typeof window === 'undefined') return null;
+
+  const appUrl = new URL(import.meta.env.BASE_URL, window.location.origin).toString();
+
+  return new WalletConnectModule({
+    projectId: WALLETCONNECT_PROJECT_ID,
+    metadata: {
+      name: 'OrbitGuard V2',
+      description: 'Seller-bonded delivery accountability on Stellar Testnet.',
+      url: appUrl,
+      icons: [new URL('favicon.svg', appUrl).toString()],
+    },
+    // WalletConnect is restricted to the only network OrbitGuard V2 supports.
+    allowedChains: [WalletConnectTargetChain.TESTNET],
+  });
+}
+
+const WALLET_CONNECT_MODULE = createWalletConnectModule();
+
+const STELLAR_MODULES = [
+  ...defaultModules({
+    filterBy: (module) => SUPPORTED_STELLAR_WALLET_IDS.has(module.productId),
+  }),
+  ...(WALLET_CONNECT_MODULE ? [WALLET_CONNECT_MODULE] : []),
+];
 
 let initialized = false;
 
@@ -106,7 +314,7 @@ function messageFromError(error: unknown, walletName?: string | null): string {
   }
   return raw
     ? `Could not connect${who}: ${raw}`
-    : `Could not connect${who}. Check that the wallet extension is installed and unlocked.`;
+    : `Could not connect${who}. Check that the wallet is unlocked and ready to approve the request.`;
 }
 
 function selectedModuleName(): string | null {
@@ -134,7 +342,7 @@ export function useWallet(): WalletApi {
       const wallets = await StellarWalletsKit.refreshSupportedWallets();
       const mapped: WalletOption[] = wallets.map((w) => ({
         ...w,
-        webBridge: WEB_BRIDGE_IDS.has(w.id),
+        ...describeWallet(w),
       }));
       optionsRef.current = mapped;
       setOptions(mapped);
@@ -156,6 +364,11 @@ export function useWallet(): WalletApi {
         const module = StellarWalletsKit.selectedModule;
 
         if (!SUPPORTED_STELLAR_WALLET_IDS.has(module.productId)) return;
+
+        // Only modules that truly honour skipRequestAccess are safe to restore
+        // silently. WalletConnect would start a new pairing, xBull/Albedo would
+        // open a popup or in-app approval, and other injected wallets may prompt.
+        if (!SILENT_ADDRESS_IDS.has(module.productId)) return;
 
         const { address } = await module.getAddress({
           skipRequestAccess: true,
@@ -291,21 +504,26 @@ export function useWallet(): WalletApi {
     const check = async () => {
       try {
         const module = StellarWalletsKit.selectedModule;
-        const { address } = await module.getAddress({ skipRequestAccess: true });
-        if (!active || !address) return;
-        setState((prev) => {
-          if (prev.address !== address) {
-            return {
-              ...prev,
-              address,
-              walletName: selectedModuleName() ?? prev.walletName,
-              walletNetwork: null,
-              networkVerified: null,
-              message: null,
-            };
-          }
-          return prev;
-        });
+        // Never poll modules that open popups or in-app approvals. In particular
+        // WalletConnect would start a fresh pairing and xBull would re-open its
+        // connect prompt. Their network check below is safe and non-interactive.
+        if (SILENT_ADDRESS_IDS.has(module.productId)) {
+          const { address } = await module.getAddress({ skipRequestAccess: true });
+          if (!active || !address) return;
+          setState((prev) => {
+            if (prev.address !== address) {
+              return {
+                ...prev,
+                address,
+                walletName: selectedModuleName() ?? prev.walletName,
+                walletNetwork: null,
+                networkVerified: null,
+                message: null,
+              };
+            }
+            return prev;
+          });
+        }
       } catch {
         // Some modules do not support silent address polling; keep the connected state.
       }
@@ -342,7 +560,9 @@ export function useWallet(): WalletApi {
         setState({
           ...INITIAL,
           status: 'error',
-          message: `${option.name} is not installed or available in this browser. Install it from ${option.url} and reload, or choose a web/QR wallet.`,
+          message: option.supportsDirectMobile
+            ? `${option.name} is not detected in this browser. Install it from ${option.url}, or open OrbitGuard inside the wallet's in-app browser where its provider is injected. No WalletConnect Project ID is required for direct connections.`
+            : `${option.name} is not installed or available in this browser. Install it from ${option.url} and reload, or choose a web wallet.`,
         });
         return;
       }
