@@ -55,7 +55,7 @@ const REFERENCE_NAV: { id: Screen; label: string; hint: string }[] = [
 ];
 
 const SCREEN_TITLES: Record<Screen, { title: string; subtitle: string }> = {
-  home: { title: 'OrbitGuard V2', subtitle: 'Bonded delivery protection built on Stellar Testnet.' },
+  home: { title: 'OrbitGuard V2', subtitle: 'Seller-bonded delivery accountability on Stellar Testnet.' },
   'how-it-works': { title: 'How OrbitGuard works', subtitle: 'A time-bound request lifecycle secured by seller collateral.' },
   explorer: { title: 'Protocol Explorer', subtitle: 'Inspect any request ID from the deployed V2 contract — no wallet required.' },
   docs: { title: 'Documentation', subtitle: 'Guides, request lifecycle, contract reference and current limitations.' },
@@ -207,7 +207,7 @@ export default function App() {
               <span className="brand-mark"><OrbitMark /></span>
               <span className="brand-copy">
                 <strong>OrbitGuard</strong>
-                <small>V2 · Bonded delivery</small>
+                <small>V2 · Seller-bonded delivery</small>
               </span>
             </a>
             <div className="sidebar-network">

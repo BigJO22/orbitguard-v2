@@ -52,18 +52,22 @@ function HomePage({
               V2 · {shortAddress(CONTRACT_ID)}
             </span>
           </div>
-          <h2>Trust delivery. Secure commitments.</h2>
+          <p className="hero-kicker">Seller-bonded delivery accountability</p>
+          <h2>
+            Delivery commitments, backed by <span className="hero-accent">seller collateral.</span>
+          </h2>
           <p className="landing-lede">
-            OrbitGuard is a bonded delivery protection protocol built on Stellar. It uses seller
-            collateral, service commitments and time-bound requests to establish accountability
-            between buyers and service providers.
+            OrbitGuard turns delivery commitments into on-chain accountability on Stellar.
+            Sellers post native XLM collateral and publish service commitments; when a buyer
+            opens a time-bound request, the seller&apos;s bond is reserved until delivery is
+            evidenced and the request closes. Buyer payments stay outside the protocol.
           </p>
           <div className="landing-actions">
-            <button type="button" className="btn" onClick={() => onNavigate('explorer')}>
-              Explore Requests
+            <button type="button" className="btn" onClick={() => onNavigate('dashboard')}>
+              Launch app
             </button>
-            <button type="button" className="btn btn-secondary" onClick={() => onNavigate('dashboard')}>
-              Launch App
+            <button type="button" className="btn btn-secondary" onClick={() => onNavigate('explorer')}>
+              Explore requests
             </button>
           </div>
           <div className="landing-secondary-links">
@@ -76,7 +80,7 @@ function HomePage({
           </div>
         </div>
 
-        <div className="hero-diagram" aria-label="OrbitGuard bonded delivery model">
+        <div className="hero-diagram" aria-label="OrbitGuard seller-bonded delivery model">
           <div className="diagram-orbit orbit-one" />
           <div className="diagram-orbit orbit-two" />
           <div className="diagram-core">
@@ -86,34 +90,34 @@ function HomePage({
           </div>
           <div className="diagram-node node-seller">
             <span>01</span>
-            <b>Seller bond</b>
-            <small>Native XLM collateral</small>
+            <b>Seller collateral</b>
+            <small>Native XLM bond posted</small>
           </div>
           <div className="diagram-node node-request">
             <span>02</span>
-            <b>Protected request</b>
-            <small>Time-bound &amp; reserved</small>
+            <b>Delivery commitment</b>
+            <small>Time-bound buyer request</small>
           </div>
           <div className="diagram-node node-delivery">
             <span>03</span>
-            <b>Evidence &amp; closure</b>
-            <small>Recorded on-chain</small>
+            <b>Evidence &amp; resolution</b>
+            <small>Review, dispute, closure</small>
           </div>
         </div>
       </section>
 
       <section className="landing-proof" aria-label="Protocol properties">
         <div>
-          <strong>Seller-backed</strong>
-          <span>Collateral is reserved against active requests, not held as buyer payment.</span>
+          <strong>Seller-bonded</strong>
+          <span>Collateral is reserved against active delivery commitments — not held as buyer payment.</span>
         </div>
         <div>
           <strong>Time-bound</strong>
-          <span>Review, response and arbitration windows are defined in the contract.</span>
+          <span>Submission, review and dispute windows are enforced by the contract.</span>
         </div>
         <div>
           <strong>Verifiable</strong>
-          <span>Live contract reads and a wallet-free public request explorer on Stellar Testnet.</span>
+          <span>Live contract reads and a wallet-free public explorer on Stellar Testnet.</span>
         </div>
       </section>
 
@@ -122,27 +126,27 @@ function HomePage({
           <div>
             <p className="public-kicker">Why OrbitGuard exists</p>
             <h3 id="accountability-title">
-              Service commitments need a shared record — and consequences for abandoning them.
+              When delivery is contested, promises need a shared record — and collateral behind them.
             </h3>
           </div>
         </div>
         <div className="accountability-grid">
           <article className="accountability-card">
-            <p className="public-kicker">The accountability problem</p>
-            <h4>Informal promises are hard to verify when delivery is contested.</h4>
+            <p className="public-kicker">The accountability gap</p>
+            <h4>Informal promises are hard to enforce when delivery slips.</h4>
             <p>
-              Buyers and service providers often coordinate scope, deadlines and delivery evidence
-              across messages and disconnected tools. When something goes wrong, there may be no
-              shared process for what evidence counts, who must respond, or what happens next.
+              Scope, deadlines and delivery evidence usually live across messages and
+              disconnected tools. When something goes wrong, there is no shared process for what
+              counts as evidence, who must respond, or what happens next.
             </p>
           </article>
           <article className="accountability-card accountability-card-accent">
-            <p className="public-kicker">The OrbitGuard approach</p>
-            <h4>Reserve seller collateral against a time-bound, observable request.</h4>
+            <p className="public-kicker">The OrbitGuard model</p>
+            <h4>Reserve seller collateral behind every time-bound delivery commitment.</h4>
             <p>
               Sellers deposit native XLM collateral and publish a service commitment with a bond
               per request. When a buyer opens a protected request, the contract reserves that
-              seller collateral, records deadlines and evidence hashes, and applies bounded review,
+              collateral, records deadlines and evidence hashes, and applies bounded review,
               dispute and expiry rules. Buyer payments remain outside the protocol.
             </p>
           </article>
@@ -240,20 +244,20 @@ function HomePage({
 
       <section className="landing-bottom">
         <div>
-          <p className="public-kicker">Ready to look closer?</p>
-          <h3>Know the rules before you connect.</h3>
+          <p className="public-kicker">Seller-bonded, not buyer escrow</p>
+          <h3>Put delivery accountability on the record.</h3>
           <p>
-            Explore public contract state without a wallet, or launch the workspace to connect a
-            Stellar-native wallet on Testnet. OrbitGuard reserves seller collateral only and never
-            holds buyer payments.
+            Inspect live contract state without a wallet, or launch the workspace with a Stellar
+            wallet on Testnet. OrbitGuard reserves seller collateral only — it never holds buyer
+            payments.
           </p>
         </div>
         <div className="landing-bottom-actions">
           <button type="button" className="btn btn-secondary" onClick={() => onNavigate('explorer')}>
-            Explore Requests
+            Explore requests
           </button>
           <button type="button" className="btn" onClick={() => onNavigate('dashboard')}>
-            Launch App
+            Launch app
           </button>
         </div>
       </section>
@@ -297,11 +301,12 @@ export default function PublicPages({ screen, onNavigate, data, onRefresh }: Pro
         <section className="public-intro">
           <p className="public-kicker">About the project</p>
           <h2>
-            Make service commitments easier to verify and harder to abandon without accountability.
+            Seller-bonded accountability for the delivery commitments businesses make.
           </h2>
           <p>
-            OrbitGuard explores how programmable seller collateral and transparent request states
-            can support more accountable digital service relationships on Stellar.
+            OrbitGuard makes delivery commitments easier to verify — and harder to abandon — by
+            reserving seller collateral on-chain until each time-bound request reaches a clear
+            resolution.
           </p>
         </section>
         <section className="about-columns">

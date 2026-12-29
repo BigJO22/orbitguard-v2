@@ -28,7 +28,7 @@ const DOC_NAV = [
   { id: 'docs-g', letter: 'G', label: 'Security & limitations' },
 ];
 
-const WASM_HASH = 'B92CC92EE97F4A1AD2063B0591F46DCDDD2CBDEE45D0B32C9D8E5AF5560C5B3D';
+const WASM_HASH = 'b4e0dc6f5cf88c132797412cf58615a43f7aee94e52e35b9c7d38570357ab807';
 
 function CopyAddressButton({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);

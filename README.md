@@ -8,16 +8,26 @@ requests against those commitments, sellers submit delivery evidence, and the
 contract records a bounded path through buyer review, disputes, single-admin
 arbitration, and collateral release.
 
-- **Live frontend:** https://bigjo22.github.io/orbitguard-v2/
-- **Contract explorer:** https://stellar.expert/explorer/testnet/contract/CBVOLI4YTHNRJVUKE2KZTFLPCAXYVIPNL74K4PBCVD7OOHFG6O4WW5CG
-- **Repository:** https://github.com/BigJO22/orbitguard-v2
+## Demo
 
-> **Deployment status at a glance:** the public frontend is live and reads the
-> deployed Stellar Testnet contract below. The deployed contract executes an
-> earlier WASM build (`B92CC92E...`) that predates the timing-alignment changes
-> in the current local contract source. The current local source builds to a
-> different WASM hash (`0F6290CE...`) and has **not** been redeployed. See
-> [Deployment and verification](#deployment-and-verification).
+**OrbitGuard V2** is seller-bonded delivery accountability on Stellar/Soroban:
+sellers lock native XLM collateral behind delivery commitments, buyers open
+time-bound requests, and the contract records evidence hashes, deadlines,
+challenges, bounded single-admin arbitration, and collateral release. It is
+**not** a buyer-payment escrow.
+
+- **Live application:** https://orbitguard-v2.vercel.app/
+- **GitHub repository:** https://github.com/BigJO22/orbitguard-v2
+- **Demo video (88 seconds, 1080p):** Demo video: the 88-second MP4 is available in the project folder at `orbitguard-demo-video/orbitguard-v2-demo.mp4`. Its SHA-256 fingerprint is recorded on-chain in Request #2. A public video URL has not yet been published. The rendered MP4 (~50 MB) is intentionally not committed to git.
+- **Contract explorer:** https://stellar.expert/explorer/testnet/contract/CDQ25ZQ5RNXNYCB4YXH4U7UPPRJKZLTZITHIALQC7B4PE7GYRCCWLGUN
+- **GitHub Pages mirror:** https://bigjo22.github.io/orbitguard-v2/
+
+> **Stellar/Soroban Testnet disclaimer:** OrbitGuard V2 is a Testnet prototype
+> only. Testnet XLM has no real-world value, no third-party audit has been
+> completed, and buyer payments are not escrowed. See
+> [Limitations and future improvements](#limitations-and-future-improvements).
+
+> **Deployment status:** A new contract deployment has been verified on Stellar Testnet. The deployed WASM SHA-256 is `b4e0dc6f5cf88c132797412cf58615a43f7aee94e52e35b9c7d38570357ab807`. The public frontend configuration still requires alignment with this deployment.
 
 ---
 
@@ -222,11 +232,7 @@ The table below describes the **current local contract source**
 | Maximum buyer active requests | 5 |
 | Maximum compensation per dispute | `reserved_bond` (capped at `0..=reserved_bond`) |
 
-> **Important:** the currently deployed Testnet contract executes the earlier
-> WASM build (`B92CC92E...`) and has not been redeployed with the current local
-> timing-aligned build (`0F6290CE...`). The table above describes the current
-> local source, not a verified on-chain redeployment. See
-> [Deployment and verification](#deployment-and-verification).
+> **Important:** The deployed Testnet contract now uses the verified WASM build `b4e0dc6f5cf88c132797412cf58615a43f7aee94e52e35b9c7d38570357ab807`. See the deployment evidence below. Frontend configuration alignment remains outstanding.
 
 ### Access control and trust assumptions
 
@@ -275,7 +281,7 @@ The table below describes the **current local contract source**
 .
 ├── src/
 │   ├── lib.rs                 # Soroban contract (OrbitGuard)
-│   └── test.rs                # Rust contract tests (105 tests)
+│   └── test.rs                # Rust contract tests (130 tests)
 ├── frontend/
 │   ├── src/
 │   │   ├── contract/
@@ -288,7 +294,7 @@ The table below describes the **current local contract source**
 │   ├── public/favicon.svg
 │   ├── index.html
 │   ├── package.json
-│   └── vite.config.ts         # Vite base path: /orbitguard-v2/
+│   └── vite.config.ts         # Vite base: / (--mode pages: /orbitguard-v2/)
 ├── .github/workflows/deploy-pages.yml  # GitHub Pages deployment
 ├── Cargo.toml
 └── Cargo.lock
@@ -310,7 +316,8 @@ The table below describes the **current local contract source**
 ### Frontend
 
 - React 19 + TypeScript + Vite.
-- Production and development base path is `/orbitguard-v2/` for GitHub Pages.
+- Vite uses base `/` for normal/Vercel builds and `/orbitguard-v2/` when built
+  with `--mode pages` for GitHub Pages.
 - Public pages describe the product, lifecycle, contract reference, security
   model, and limitations. The Protocol Explorer and dashboard read contract
   state without a wallet.
@@ -337,7 +344,7 @@ The table below describes the **current local contract source**
 
   | Setting | Value |
   | --- | --- |
-  | Contract ID | `CBVOLI4YTHNRJVUKE2KZTFLPCAXYVIPNL74K4PBCVD7OOHFG6O4WW5CG` |
+  | Contract ID | `CDQ25ZQ5RNXNYCB4YXH4U7UPPRJKZLTZITHIALQC7B4PE7GYRCCWLGUN` |
   | Network | Stellar Testnet |
   | RPC URL | `https://soroban-testnet.stellar.org` |
   | Network passphrase | `Test SDF Network ; September 2015` |
@@ -374,9 +381,8 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite. Because `frontend/vite.config.ts` sets
-`base: '/orbitguard-v2/'`, the dev server serves the app under
-`/orbitguard-v2/`.
+Open the URL printed by Vite. The dev server uses `base: '/'`; GitHub Pages
+builds pass `--mode pages` to set `base: '/orbitguard-v2/'`.
 
 ### Build and preview the frontend
 
@@ -399,7 +405,7 @@ From the repository root:
 cargo test
 ```
 
-The Rust suite contains 105 tests. Optional lint/format checks from the
+The Rust suite contains 130 tests. Optional lint/format checks from the
 repository root:
 
 ```bash
@@ -417,7 +423,7 @@ stellar contract build
 
 The output is `target/wasm32v1-none/release/orbitguard_bonded_v2.wasm`. The
 current local source builds to SHA-256
-`0F6290CE798AE432AA3D2EA47BFE6422AA2F010C9F44BC74422F133C06AB11BC`.
+`B4E0DC6F5CF88C132797412CF58615A43F7AEE94E52E35B9C7D38570357AB807`.
 
 ---
 
@@ -425,49 +431,44 @@ current local source builds to SHA-256
 
 ### Public frontend
 
-- **URL:** https://bigjo22.github.io/orbitguard-v2/
-- **Hosting:** GitHub Pages via GitHub Actions
+- **Primary live application (Vercel):** https://orbitguard-v2.vercel.app/ —
+  root-path Vite production build (`npm run build`). Verified reachable with
+  the deployed contract ID present in the served JavaScript bundle.
+- **GitHub Pages mirror:** https://bigjo22.github.io/orbitguard-v2/
+- **GitHub Pages hosting:** GitHub Pages via GitHub Actions
   (`.github/workflows/deploy-pages.yml`), using the uploaded `frontend/dist`
   artifact and `actions/deploy-pages@v4`.
 - **Triggers:** pushes to `main` that affect `frontend/**` or the workflow file,
   plus manual `workflow_dispatch`.
 - **Workflow permissions:** `contents: read`, `pages: write`,
   `id-token: write`. The workflow uses Node.js 22, runs `npm ci` and
-  `npm run build` in `frontend/`, and uploads `frontend/dist`.
-- The site serves `favicon.svg` and built assets under `/orbitguard-v2/`. The
-  built `index.html` references `/orbitguard-v2/favicon.svg`,
-  `/orbitguard-v2/assets/...js`, and `/orbitguard-v2/assets/...css`.
+  `npm run build -- --mode pages` in `frontend/`, and uploads `frontend/dist`.
+- The GitHub Pages site serves `favicon.svg` and built assets under
+  `/orbitguard-v2/`. The built `index.html` references
+  `/orbitguard-v2/favicon.svg`, `/orbitguard-v2/assets/...js`, and
+  `/orbitguard-v2/assets/...css`.
 
-### Deployed Testnet contract vs. local candidate
+### Verified Stellar Testnet deployment
 
 | Item | Value |
 | --- | --- |
-| Deployed contract ID | `CBVOLI4YTHNRJVUKE2KZTFLPCAXYVIPNL74K4PBCVD7OOHFG6O4WW5CG` |
-| Network | Stellar Testnet (`Test SDF Network ; September 2015`) |
+| Deployed contract ID | `CDQ25ZQ5RNXNYCB4YXH4U7UPPRJKZLTZITHIALQC7B4PE7GYRCCWLGUN` |
+| Network | Stellar Testnet |
 | Soroban RPC | `https://soroban-testnet.stellar.org` |
 | Bond token | Native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
-| On-chain contract-instance WASM SHA-256 | `B92CC92EE97F4A1AD2063B0591F46DCDDD2CBDEE45D0B32C9D8E5AF5560C5B3D` |
-| Current local source WASM SHA-256 | `0F6290CE798AE432AA3D2EA47BFE6422AA2F010C9F44BC74422F133C06AB11BC` |
-| Local timing-aligned candidate deployed? | **No** |
+| Deployed WASM SHA-256 | `b4e0dc6f5cf88c132797412cf58615a43f7aee94e52e35b9c7d38570357ab807` |
+| Local source WASM SHA-256 | `b4e0dc6f5cf88c132797412cf58615a43f7aee94e52e35b9c7d38570357ab807` |
 
-The contract ID, RPC URL, passphrase, and bond token were verified against
-`frontend/src/contract/config.ts` and the live Soroban RPC contract instance.
-The on-chain contract instance currently executes the WASM whose hash is
-`B92CC92E...`; that hash matches the `WASM_HASH` displayed in
-`frontend/src/components/DocumentationCentre.tsx`. The current local
-`src/lib.rs` builds to the different hash `0F6290CE...`, so the timing-aligned
-local candidate has not been deployed to the live contract. Do not assume the
-deployed contract enforces the current local timing table until it is
-redeployed and verified.
-
+The deployed WASM hash matches the current local contract build. Deployment and initialization transactions, together with subsequent contract interactions, are documented in the Live Stellar Testnet Evidence section below.
 ### How a reviewer can inspect the contract
 
-1. **Open the live frontend** at
-   https://bigjo22.github.io/orbitguard-v2/ and use the public Protocol Explorer
-   or dashboard to read ABI results without a wallet. Request and commitment
-   lookups probe IDs starting at 1 and stop at the first missing ID, up to 50.
+1. **Open the live frontend** at https://orbitguard-v2.vercel.app/ (or the
+   GitHub Pages mirror at https://bigjo22.github.io/orbitguard-v2/) and use the
+   public Protocol Explorer or dashboard to read ABI results without a wallet.
+   Request and commitment lookups probe IDs starting at 1 and stop at the first
+   missing ID, up to 50.
 2. **Inspect the deployed contract on Stellar Expert** at
-   https://stellar.expert/explorer/testnet/contract/CBVOLI4YTHNRJVUKE2KZTFLPCAXYVIPNL74K4PBCVD7OOHFG6O4WW5CG
+   https://stellar.expert/explorer/testnet/contract/CDQ25ZQ5RNXNYCB4YXH4U7UPPRJKZLTZITHIALQC7B4PE7GYRCCWLGUN
    to view contract activity and Testnet transactions.
 3. **Verify the contract instance over Soroban RPC** by calling
    `getLedgerEntries` for the persistent contract-instance entry
@@ -481,8 +482,11 @@ redeployed and verified.
 
 ### Verification status
 
-- `cargo test`: 105 tests passed locally.
-- `stellar contract build`: succeeds locally and produces the `0F6290CE...`
+- `https://orbitguard-v2.vercel.app/`: reachable (HTTP 200); HTML, favicon,
+  and built JS/CSS assets load, and the deployed contract ID is present in the
+  served JavaScript bundle.
+- `cargo test`: 130 tests passed locally.
+- `stellar contract build`: succeeds locally and produces the `b4e0dc6f5cf88c132797412cf58615a43f7aee94e52e35b9c7d38570357ab807`
   WASM hash noted above.
 - `npm run build`: production build succeeds locally; Vite reports the existing
   large-chunk warning.
@@ -511,9 +515,7 @@ redeployed and verified.
   move funds; only `resolve_dispute` can award compensation.
 - **Hashes only:** terms, evidence, and dispute responses are 32-byte hashes.
   The contract cannot verify off-chain content or delivery quality.
-- **Deployed contract is not the timing-aligned local build:** the live contract
-  currently runs the earlier WASM `B92CC92E...`, while the local source builds
-  the timing-aligned `0F6290CE...` candidate.
+- **Frontend configuration alignment:** The frontend configuration must be updated to reference the newly verified contract deployment.
 - **Storage expiry:** persistent entries can be archived if TTL maintenance is
   neglected. `refresh_*` calls cannot restore already-archived entries; that
   requires an external restore workflow.
@@ -532,8 +534,7 @@ redeployed and verified.
 
 ### Possible future improvements (not implemented)
 
-- Redeploy and verify the timing-aligned local contract build, then align the
-  deployed WASM hash and frontend configuration.
+- Align the frontend configuration with the new verified Testnet contract deployment and verify the public application.
 - Complete end-to-end testing of wallet connection and transaction flows with
   real supported browser extensions and funded Testnet accounts.
 - Add an event indexer or historical search if current-state RPC reads are not
@@ -542,3 +543,67 @@ redeployed and verified.
 - Consider off-chain evidence/document workflows while keeping on-chain
   commitments verifiable.
 - Obtain an independent security audit before any production or mainnet use.
+
+## Live Stellar Testnet Evidence
+
+OrbitGuard V2 has been deployed and exercised on Stellar Testnet. The following references document the deployment and the contract interactions performed against the deployed instance.
+
+### Deployment
+
+- Network: Stellar Testnet
+- Contract ID: `CDQ25ZQ5RNXNYCB4YXH4U7UPPRJKZLTZITHIALQC7B4PE7GYRCCWLGUN`
+- Contract alias: `orbitguard-v2-final`
+- WASM SHA-256: `b4e0dc6f5cf88c132797412cf58615a43f7aee94e52e35b9c7d38570357ab807`
+
+Transactions:
+- [Contract deployment](https://stellar.expert/explorer/testnet/tx/53f265c25e942b6151311a546a09b6dd63b731d2c608078bfe1fa692c3cb8c43)
+- [Contract initialization](https://stellar.expert/explorer/testnet/tx/2a7c6f4f766a34f8d1d02e24dbd117656d1f1894db77b828d92c7abdb40d7b31)
+
+### Seller registration and collateral
+
+- [Seller registration](https://stellar.expert/explorer/testnet/tx/10daf50ec1c2846d6ff17347642ebceffce919d2baef5823d9f0fe9270b9e407)
+- [10 XLM collateral deposit](https://stellar.expert/explorer/testnet/tx/ea84a88e042a26e7fd969130a7f689d987ad3ec66763c02814bd69929dec94a2)
+- [Commitment #1 creation](https://stellar.expert/explorer/testnet/tx/2af8ff5f9f0ca234596cfd3088fc58472108b7e0ac4e6ec9fbb0e8abe0d88ce3)
+
+The commitment requires 2 XLM of seller collateral per request.
+
+### Request #1 — Buyer acceptance
+
+Request #1 was opened, evidence was submitted, and the buyer accepted the request.
+
+- [Request opened](https://stellar.expert/explorer/testnet/tx/e89c38a19d3aba5c05ec6aab9f5e172ceed5a291af3b91af18d2823b4ad813da)
+- [Evidence submission](https://stellar.expert/explorer/testnet/tx/80fb97b33451410173cb0a5fcc7a485eb8043f302231f80b0cd38dbc26227413)
+- [Buyer acceptance](https://stellar.expert/explorer/testnet/tx/0e2f64216aa618e2758613d0d8ab73c2c10d07f1cc154ae682e4dbd0645d8b48)
+
+The final contract getter confirmed:
+- Status: `Released`
+- Seller total bond: 10 XLM
+- Seller locked bond: 0 XLM
+
+Note: The evidence hash used in Request #1 was a test placeholder, not a hash of actual delivery media.
+
+### Request #2 — Demo artifact fingerprint submitted
+
+A second request was opened and the SHA-256 fingerprint of the actual OrbitGuard V2 demo video was submitted as its evidence hash.
+
+- [Request #2 opened](https://stellar.expert/explorer/testnet/tx/992f98e6d226cc38f568d89fb4edc0dcf37739a8f4127c83872fb7f29f76ffc6)
+- [Demo video fingerprint submitted](https://stellar.expert/explorer/testnet/tx/1d576fa948423491bcd66c92b2cc9f4514b5101765d73f86ac2f2b97127b9f7a)
+
+Demo video SHA-256:
+
+`482c8dad6ed7ecb71aa64b1b7ff711941d3254da974b3a91ac8579b0e5c85899`
+
+A subsequent read-only `get_request` call confirmed that the exact hash was stored for Request #2.
+
+Current Request #2 state:
+- Status: `Submitted`
+- Reserved collateral: 2 XLM
+- Buyer review is still pending.
+
+The hash establishes a verifiable fingerprint of the demo video file. It does not independently establish that a real-world delivery took place.
+
+### Verification scope and limitations
+
+The deployment and transactions above are on Stellar Testnet. They demonstrate contract interactions and collateral accounting in the tested flows.
+
+OrbitGuard V2 is a prototype. It has not been independently audited, and these Testnet transactions should not be interpreted as a production security certification or evidence of Mainnet readiness.
