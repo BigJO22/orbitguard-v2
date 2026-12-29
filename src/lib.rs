@@ -1057,10 +1057,24 @@ impl OrbitGuard {
         compensation: i128,
         event_action: &str,
     ) {
-        if request.status == RequestStatus::Released {
+        let source_status_matches = match closure {
+            RequestClosure::BuyerAccepted | RequestClosure::UnchallengedFinalization => {
+                request.status == RequestStatus::Submitted
+            }
+            RequestClosure::MutualRelease | RequestClosure::DeadlineExpired => {
+                request.status == RequestStatus::Active
+            }
+            RequestClosure::Arbitrated | RequestClosure::DisputeTimeout => {
+                request.status == RequestStatus::Disputed
+            }
+        };
+        if !source_status_matches {
             panic_with_error!(env, Error::InvalidClosure);
         }
-        if compensation < 0 || compensation > request.reserved_bond {
+        if compensation < 0
+            || compensation > request.reserved_bond
+            || (compensation > 0 && closure != RequestClosure::Arbitrated)
+        {
             panic_with_error!(env, Error::InvalidCompensation);
         }
         let mut seller_info = Self::get_seller_info(env, &request.seller);

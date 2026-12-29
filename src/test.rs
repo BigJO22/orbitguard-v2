@@ -1197,6 +1197,277 @@ fn test_resolving_one_of_two_disputes_preserves_other_reservation() {
     assert_eq!(token_client.balance(&contract_id), 425);
 }
 
+// FAILED TOKEN TRANSFER AND MULTI-SELLER COLLATERAL REGRESSION TESTS
+
+#[test]
+fn test_failed_deposit_transfer_preserves_accounting_and_balances() {
+    let (env, contract_id, _admin, seller, token_address) = setup();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_address);
+
+    client.register_seller(&seller);
+
+    let seller_balance_before = token_client.balance(&seller);
+    let contract_balance_before = token_client.balance(&contract_id);
+    assert_eq!(seller_balance_before, 1_000);
+    assert_eq!(contract_balance_before, 0);
+
+    assert!(client.try_deposit_bond(&seller, &1_001).is_err());
+
+    let info = client.get_seller(&seller);
+    assert_eq!(info.total_bond, 0);
+    assert_eq!(info.locked_bond, 0);
+    assert_eq!(token_client.balance(&seller), seller_balance_before);
+    assert_eq!(token_client.balance(&contract_id), contract_balance_before);
+}
+
+#[test]
+fn test_failed_withdraw_transfer_preserves_accounting_and_balances() {
+    let (env, contract_id, _admin, seller, token_address) = setup();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_address);
+    let buyer = Address::generate(&env);
+    let drain_recipient = Address::generate(&env);
+
+    client.register_seller(&seller);
+    client.deposit_bond(&seller, &500);
+    let commitment_id = client.create_commitment(&seller, &test_hash(&env, 250), &200);
+    let request_id =
+        client.open_request(&buyer, &commitment_id, &(env.ledger().timestamp() + 86_400));
+
+    // Remove tokens from the contract without changing OrbitGuard's books so
+    // the contract can no longer cover an otherwise valid withdrawal.
+    token_client.transfer(&contract_id, &drain_recipient, &400);
+
+    let seller_balance_before = token_client.balance(&seller);
+    let contract_balance_before = token_client.balance(&contract_id);
+    assert_eq!(seller_balance_before, 500);
+    assert_eq!(contract_balance_before, 100);
+
+    // Accounting says the seller has 300 available, but the token transfer fails.
+    assert!(client.try_withdraw_bond(&seller, &300).is_err());
+
+    let info = client.get_seller(&seller);
+    assert_eq!(info.total_bond, 500);
+    assert_eq!(info.locked_bond, 200);
+    assert_eq!(token_client.balance(&seller), seller_balance_before);
+    assert_eq!(token_client.balance(&contract_id), contract_balance_before);
+    assert_eq!(
+        client.get_request(&request_id).status,
+        RequestStatus::Active
+    );
+}
+
+#[test]
+fn test_failed_resolution_transfer_preserves_accounting_and_dispute_state() {
+    let (env, contract_id, admin, buyer, seller, token_address, request_id) =
+        setup_disputed_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_address);
+    let drain_recipient = Address::generate(&env);
+
+    // Leave only 50 tokens in the contract, less than the requested 75 award.
+    token_client.transfer(&contract_id, &drain_recipient, &450);
+
+    let response_deadline = client.get_request(&request_id).response_deadline.unwrap();
+    set_ledger_timestamp(&env, response_deadline + 1);
+
+    let contract_balance_before = token_client.balance(&contract_id);
+    assert_eq!(contract_balance_before, 50);
+    assert_eq!(token_client.balance(&buyer), 0);
+
+    assert!(client
+        .try_resolve_dispute(&admin, &request_id, &75)
+        .is_err());
+
+    let request = client.get_request(&request_id);
+    assert_eq!(request.status, RequestStatus::Disputed);
+    assert_eq!(request.resolved_compensation, None);
+    assert_eq!(request.resolved_at, None);
+
+    let info = client.get_seller(&seller);
+    assert_eq!(info.total_bond, 500);
+    assert_eq!(info.locked_bond, 200);
+    assert_eq!(token_client.balance(&buyer), 0);
+    assert_eq!(token_client.balance(&contract_id), contract_balance_before);
+    assert_eq!(token_client.balance(&drain_recipient), 450);
+}
+
+#[test]
+fn test_multi_seller_accounting_isolation_and_aggregate_balance() {
+    let (env, contract_id, admin, seller_one, token_address) = setup();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_address);
+    let token_admin = token::StellarAssetClient::new(&env, &token_address);
+    let seller_two = Address::generate(&env);
+    token_admin.mint(&seller_two, &1_000);
+
+    let buyer_one = Address::generate(&env);
+    let buyer_two = Address::generate(&env);
+    client.register_seller(&seller_one);
+    client.register_seller(&seller_two);
+    client.deposit_bond(&seller_one, &500);
+    client.deposit_bond(&seller_two, &400);
+
+    let commitment_one = client.create_commitment(&seller_one, &test_hash(&env, 251), &200);
+    let commitment_two = client.create_commitment(&seller_two, &test_hash(&env, 252), &150);
+    let deadline = env.ledger().timestamp() + 86_400;
+    let request_one = client.open_request(&buyer_one, &commitment_one, &deadline);
+    let request_two = client.open_request(&buyer_two, &commitment_two, &deadline);
+
+    client.submit_evidence(&seller_one, &request_one, &test_hash(&env, 253));
+    client.challenge_delivery(&buyer_one, &request_one);
+    let response_deadline = client.get_request(&request_one).response_deadline.unwrap();
+    set_ledger_timestamp(&env, response_deadline + 1);
+    client.resolve_dispute(&admin, &request_one, &75);
+
+    let seller_one_info = client.get_seller(&seller_one);
+    let seller_two_info = client.get_seller(&seller_two);
+    assert_eq!(seller_one_info.total_bond, 425);
+    assert_eq!(seller_one_info.locked_bond, 0);
+    assert_eq!(seller_two_info.total_bond, 400);
+    assert_eq!(seller_two_info.locked_bond, 150);
+    assert_eq!(
+        client.get_request(&request_two).status,
+        RequestStatus::Active
+    );
+    assert_eq!(token_client.balance(&buyer_one), 75);
+    assert_eq!(
+        token_client.balance(&contract_id),
+        seller_one_info.total_bond + seller_two_info.total_bond
+    );
+
+    // The compensated seller can withdraw unreserved collateral without affecting
+    // the second seller's accounting.
+    client.withdraw_bond(&seller_one, &100);
+    let seller_one_info = client.get_seller(&seller_one);
+    let seller_two_info = client.get_seller(&seller_two);
+    assert_eq!(seller_one_info.total_bond, 325);
+    assert_eq!(seller_one_info.locked_bond, 0);
+    assert_eq!(seller_two_info.total_bond, 400);
+    assert_eq!(seller_two_info.locked_bond, 150);
+    assert_eq!(
+        token_client.balance(&contract_id),
+        seller_one_info.total_bond + seller_two_info.total_bond
+    );
+
+    // The second seller can still withdraw only its unreserved collateral.
+    client.withdraw_bond(&seller_two, &250);
+    let seller_one_info = client.get_seller(&seller_one);
+    let seller_two_info = client.get_seller(&seller_two);
+    assert_eq!(seller_one_info.total_bond, 325);
+    assert_eq!(seller_one_info.locked_bond, 0);
+    assert_eq!(seller_two_info.total_bond, 150);
+    assert_eq!(seller_two_info.locked_bond, 150);
+    assert_eq!(
+        token_client.balance(&contract_id),
+        seller_one_info.total_bond + seller_two_info.total_bond
+    );
+
+    assert!(client.try_withdraw_bond(&seller_two, &1).is_err());
+    assert_eq!(client.get_seller(&seller_two).total_bond, 150);
+    assert_eq!(client.get_seller(&seller_two).locked_bond, 150);
+}
+
+#[test]
+fn test_full_compensation_across_multiple_requests() {
+    let (env, contract_id, admin, seller, token_address) = setup();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_address);
+    let buyer_one = Address::generate(&env);
+    let buyer_two = Address::generate(&env);
+
+    client.register_seller(&seller);
+    client.deposit_bond(&seller, &400);
+    let commitment_id = client.create_commitment(&seller, &test_hash(&env, 254), &200);
+    let deadline = env.ledger().timestamp() + 86_400;
+    let request_one = client.open_request(&buyer_one, &commitment_id, &deadline);
+    let request_two = client.open_request(&buyer_two, &commitment_id, &deadline);
+
+    client.submit_evidence(&seller, &request_one, &test_hash(&env, 255));
+    client.challenge_delivery(&buyer_one, &request_one);
+    client.submit_evidence(&seller, &request_two, &test_hash(&env, 241));
+    client.challenge_delivery(&buyer_two, &request_two);
+    let response_deadline = client.get_request(&request_one).response_deadline.unwrap();
+    set_ledger_timestamp(&env, response_deadline + 1);
+
+    client.resolve_dispute(&admin, &request_one, &200);
+    let seller_info = client.get_seller(&seller);
+    assert_eq!(
+        client.get_request(&request_one).status,
+        RequestStatus::Released
+    );
+    assert_eq!(
+        client.get_request(&request_two).status,
+        RequestStatus::Disputed
+    );
+    assert_eq!(seller_info.total_bond, 200);
+    assert_eq!(seller_info.locked_bond, 200);
+    assert_eq!(token_client.balance(&buyer_one), 200);
+    assert_eq!(token_client.balance(&buyer_two), 0);
+    assert_eq!(token_client.balance(&contract_id), 200);
+
+    client.resolve_dispute(&admin, &request_two, &200);
+    let seller_info = client.get_seller(&seller);
+    assert_eq!(
+        client.get_request(&request_two).status,
+        RequestStatus::Released
+    );
+    assert_eq!(seller_info.total_bond, 0);
+    assert_eq!(seller_info.locked_bond, 0);
+    assert_eq!(token_client.balance(&buyer_one), 200);
+    assert_eq!(token_client.balance(&buyer_two), 200);
+    assert_eq!(token_client.balance(&contract_id), 0);
+}
+
+#[test]
+fn test_withdrawal_after_partial_compensation_preserves_remaining_lock() {
+    let (env, contract_id, admin, seller, token_address) = setup();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_address);
+    let buyer_one = Address::generate(&env);
+    let buyer_two = Address::generate(&env);
+
+    client.register_seller(&seller);
+    client.deposit_bond(&seller, &500);
+    let commitment_id = client.create_commitment(&seller, &test_hash(&env, 242), &200);
+    let deadline = env.ledger().timestamp() + 86_400;
+    let request_one = client.open_request(&buyer_one, &commitment_id, &deadline);
+    let request_two = client.open_request(&buyer_two, &commitment_id, &deadline);
+
+    client.submit_evidence(&seller, &request_one, &test_hash(&env, 243));
+    client.challenge_delivery(&buyer_one, &request_one);
+    let response_deadline = client.get_request(&request_one).response_deadline.unwrap();
+    set_ledger_timestamp(&env, response_deadline + 1);
+    client.resolve_dispute(&admin, &request_one, &75);
+
+    let seller_info = client.get_seller(&seller);
+    assert_eq!(seller_info.total_bond, 425);
+    assert_eq!(seller_info.locked_bond, 200);
+    assert_eq!(
+        client.get_request(&request_two).status,
+        RequestStatus::Active
+    );
+    assert_eq!(token_client.balance(&contract_id), 425);
+
+    // Available collateral is 225; one more than that must fail.
+    assert!(client.try_withdraw_bond(&seller, &226).is_err());
+    let seller_info = client.get_seller(&seller);
+    assert_eq!(seller_info.total_bond, 425);
+    assert_eq!(seller_info.locked_bond, 200);
+    assert_eq!(token_client.balance(&contract_id), 425);
+
+    client.withdraw_bond(&seller, &225);
+    let seller_info = client.get_seller(&seller);
+    assert_eq!(seller_info.total_bond, 200);
+    assert_eq!(seller_info.locked_bond, 200);
+    assert_eq!(token_client.balance(&contract_id), 200);
+    assert_eq!(
+        client.get_request(&request_two).status,
+        RequestStatus::Active
+    );
+}
+
 #[test]
 fn test_seller_ttl_remains_extended_after_accepting_delivery() {
     let (env, contract_id, buyer, seller, request_id) = setup_active_request();
@@ -2082,6 +2353,129 @@ fn test_close_request_rejects_negative_compensation() {
     assert_eq!(client.get_seller(&seller).total_bond, 500);
 }
 
+#[test]
+fn test_close_request_rejects_invalid_source_status_for_every_closure() {
+    let (env, contract_id, buyer, seller, request_id) = setup_active_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let stored_request: ProtectedRequest = env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Request(request_id))
+            .unwrap()
+    });
+
+    let cases = [
+        (RequestClosure::BuyerAccepted, RequestStatus::Active),
+        (RequestClosure::BuyerAccepted, RequestStatus::Disputed),
+        (RequestClosure::BuyerAccepted, RequestStatus::Released),
+        (
+            RequestClosure::UnchallengedFinalization,
+            RequestStatus::Active,
+        ),
+        (
+            RequestClosure::UnchallengedFinalization,
+            RequestStatus::Disputed,
+        ),
+        (
+            RequestClosure::UnchallengedFinalization,
+            RequestStatus::Released,
+        ),
+        (RequestClosure::MutualRelease, RequestStatus::Submitted),
+        (RequestClosure::MutualRelease, RequestStatus::Disputed),
+        (RequestClosure::MutualRelease, RequestStatus::Released),
+        (RequestClosure::DeadlineExpired, RequestStatus::Submitted),
+        (RequestClosure::DeadlineExpired, RequestStatus::Disputed),
+        (RequestClosure::DeadlineExpired, RequestStatus::Released),
+        (RequestClosure::Arbitrated, RequestStatus::Active),
+        (RequestClosure::Arbitrated, RequestStatus::Submitted),
+        (RequestClosure::Arbitrated, RequestStatus::Released),
+        (RequestClosure::DisputeTimeout, RequestStatus::Active),
+        (RequestClosure::DisputeTimeout, RequestStatus::Submitted),
+        (RequestClosure::DisputeTimeout, RequestStatus::Released),
+    ];
+
+    for (closure, invalid_status) in cases {
+        let mut request = stored_request.clone();
+        request.status = invalid_status;
+        assert_eq!(
+            env.try_as_contract::<_, soroban_sdk::Error>(&contract_id, || {
+                OrbitGuard::close_request(
+                    &env,
+                    &mut request,
+                    closure,
+                    seller.clone(),
+                    0,
+                    "invalid_transition",
+                );
+            }),
+            Err(Ok(soroban_sdk::Error::from_contract_error(29)))
+        );
+    }
+
+    assert_eq!(client.get_request(&request_id), stored_request);
+    assert_eq!(client.get_seller(&seller).locked_bond, 200);
+    assert_eq!(client.get_seller(&seller).total_bond, 500);
+    assert_eq!(client.get_buyer_active_requests(&buyer), 1);
+    assert!(!env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .has(&DataKey::Closure(request_id))
+    }));
+}
+
+#[test]
+fn test_close_request_rejects_positive_compensation_for_non_arbitrated_closures() {
+    let (env, contract_id, buyer, seller, request_id) = setup_active_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let stored_request: ProtectedRequest = env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Request(request_id))
+            .unwrap()
+    });
+
+    let cases = [
+        (RequestClosure::BuyerAccepted, RequestStatus::Submitted),
+        (
+            RequestClosure::UnchallengedFinalization,
+            RequestStatus::Submitted,
+        ),
+        (RequestClosure::MutualRelease, RequestStatus::Active),
+        (RequestClosure::DeadlineExpired, RequestStatus::Active),
+        (RequestClosure::DisputeTimeout, RequestStatus::Disputed),
+    ];
+
+    for (closure, valid_status) in cases {
+        for compensation in [1, stored_request.reserved_bond] {
+            let mut request = stored_request.clone();
+            request.status = valid_status;
+            assert_eq!(
+                env.try_as_contract::<_, soroban_sdk::Error>(&contract_id, || {
+                    OrbitGuard::close_request(
+                        &env,
+                        &mut request,
+                        closure,
+                        seller.clone(),
+                        compensation,
+                        "invalid_compensation",
+                    );
+                }),
+                Err(Ok(soroban_sdk::Error::from_contract_error(25)))
+            );
+        }
+    }
+
+    assert_eq!(client.get_request(&request_id), stored_request);
+    assert_eq!(client.get_seller(&seller).locked_bond, 200);
+    assert_eq!(client.get_seller(&seller).total_bond, 500);
+    assert_eq!(client.get_buyer_active_requests(&buyer), 1);
+    assert!(!env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .has(&DataKey::Closure(request_id))
+    }));
+}
+
 // EVENT AMOUNT SEMANTICS
 
 #[test]
@@ -2739,6 +3133,516 @@ fn test_open_deadline_dispute_requires_buyer_auth_under_strict_auth() {
         (&buyer, &r2).into_val(&env),
     );
     assert_contract_error(client.try_open_deadline_dispute(&buyer, &r2), 17);
+}
+
+// LIFECYCLE TERMINAL, BOUNDARY, ROLE, METADATA AND RESPONSE REGRESSION TESTS
+
+#[allow(clippy::too_many_arguments)]
+fn assert_terminal_request_rejects_lifecycle_mutations(
+    env: &Env,
+    contract_id: &Address,
+    client: &OrbitGuardClient<'_>,
+    admin: &Address,
+    buyer: &Address,
+    seller: &Address,
+    token_address: &Address,
+    request_id: u64,
+    expected_closure: RequestClosure,
+) {
+    // Move beyond every deadline so terminal status is the only blocking reason.
+    set_ledger_timestamp(env, env.ledger().timestamp() + 365 * 24 * 60 * 60);
+
+    let request_before = client.get_request(&request_id);
+    let closure_before = client.get_request_closure(&request_id);
+    let seller_before = client.get_seller(seller);
+    let buyer_count_before = client.get_buyer_active_requests(buyer);
+    let token_client = token::Client::new(env, token_address);
+    let buyer_balance_before = token_client.balance(buyer);
+    let seller_balance_before = token_client.balance(seller);
+    let contract_balance_before = token_client.balance(contract_id);
+
+    assert_eq!(request_before.status, RequestStatus::Released);
+    assert_eq!(closure_before, expected_closure);
+
+    assert!(client
+        .try_submit_evidence(seller, &request_id, &test_hash(env, 201))
+        .is_err());
+    assert!(client.try_accept_delivery(buyer, &request_id).is_err());
+    assert!(client.try_challenge_delivery(buyer, &request_id).is_err());
+    assert!(client
+        .try_open_deadline_dispute(buyer, &request_id)
+        .is_err());
+    assert!(client
+        .try_submit_dispute_response(seller, &request_id, &test_hash(env, 202))
+        .is_err());
+    assert!(client.try_finalize_unchallenged(&request_id).is_err());
+    assert!(client.try_release_request(&request_id).is_err());
+    assert!(client.try_expire_active_request(&request_id).is_err());
+    assert!(client.try_expire_disputed_request(&request_id).is_err());
+    assert!(client.try_resolve_dispute(admin, &request_id, &10).is_err());
+
+    assert_eq!(client.get_request(&request_id), request_before);
+    assert_eq!(client.get_request_closure(&request_id), closure_before);
+    assert_eq!(client.get_seller(seller), seller_before);
+    assert_eq!(client.get_buyer_active_requests(buyer), buyer_count_before);
+    assert_eq!(token_client.balance(buyer), buyer_balance_before);
+    assert_eq!(token_client.balance(seller), seller_balance_before);
+    assert_eq!(token_client.balance(contract_id), contract_balance_before);
+}
+
+fn setup_released_request() -> (Env, Address, Address, Address, Address, Address, u64) {
+    let (env, contract_id, admin, seller, token_address) = setup();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let buyer = Address::generate(&env);
+
+    client.register_seller(&seller);
+    client.deposit_bond(&seller, &500);
+    let commitment_id = client.create_commitment(&seller, &test_hash(&env, 203), &200);
+    let request_id =
+        client.open_request(&buyer, &commitment_id, &(env.ledger().timestamp() + 86_400));
+
+    (
+        env,
+        contract_id,
+        admin,
+        buyer,
+        seller,
+        token_address,
+        request_id,
+    )
+}
+
+#[test]
+fn test_terminal_buyer_accepted_request_rejects_all_lifecycle_mutations() {
+    let (env, contract_id, admin, buyer, seller, token_address, request_id) =
+        setup_released_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    client.submit_evidence(&seller, &request_id, &test_hash(&env, 204));
+    client.accept_delivery(&buyer, &request_id);
+
+    assert_eq!(
+        client.get_request_closure(&request_id),
+        RequestClosure::BuyerAccepted
+    );
+    assert_terminal_request_rejects_lifecycle_mutations(
+        &env,
+        &contract_id,
+        &client,
+        &admin,
+        &buyer,
+        &seller,
+        &token_address,
+        request_id,
+        RequestClosure::BuyerAccepted,
+    );
+}
+
+#[test]
+fn test_terminal_unchallenged_finalized_request_rejects_all_lifecycle_mutations() {
+    let (env, contract_id, admin, buyer, seller, token_address, request_id) =
+        setup_released_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    client.submit_evidence(&seller, &request_id, &test_hash(&env, 205));
+    let review_deadline = client.get_request(&request_id).review_deadline.unwrap();
+    set_ledger_timestamp(&env, review_deadline + 1);
+    client.finalize_unchallenged(&request_id);
+
+    assert_eq!(
+        client.get_request_closure(&request_id),
+        RequestClosure::UnchallengedFinalization
+    );
+    assert_terminal_request_rejects_lifecycle_mutations(
+        &env,
+        &contract_id,
+        &client,
+        &admin,
+        &buyer,
+        &seller,
+        &token_address,
+        request_id,
+        RequestClosure::UnchallengedFinalization,
+    );
+}
+
+#[test]
+fn test_terminal_mutual_release_request_rejects_all_lifecycle_mutations() {
+    let (env, contract_id, admin, buyer, seller, token_address, request_id) =
+        setup_released_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    client.release_request(&request_id);
+
+    assert_eq!(
+        client.get_request_closure(&request_id),
+        RequestClosure::MutualRelease
+    );
+    assert_terminal_request_rejects_lifecycle_mutations(
+        &env,
+        &contract_id,
+        &client,
+        &admin,
+        &buyer,
+        &seller,
+        &token_address,
+        request_id,
+        RequestClosure::MutualRelease,
+    );
+}
+
+#[test]
+fn test_terminal_arbitrated_request_rejects_all_lifecycle_mutations() {
+    let (env, contract_id, admin, buyer, seller, token_address, request_id) =
+        setup_released_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    client.submit_evidence(&seller, &request_id, &test_hash(&env, 206));
+    client.challenge_delivery(&buyer, &request_id);
+    let response_deadline = client.get_request(&request_id).response_deadline.unwrap();
+    set_ledger_timestamp(&env, response_deadline + 1);
+    client.resolve_dispute(&admin, &request_id, &25);
+
+    assert_eq!(
+        client.get_request_closure(&request_id),
+        RequestClosure::Arbitrated
+    );
+    assert_terminal_request_rejects_lifecycle_mutations(
+        &env,
+        &contract_id,
+        &client,
+        &admin,
+        &buyer,
+        &seller,
+        &token_address,
+        request_id,
+        RequestClosure::Arbitrated,
+    );
+}
+
+#[test]
+fn test_terminal_deadline_expired_request_rejects_all_lifecycle_mutations() {
+    let (env, contract_id, admin, buyer, seller, token_address, request_id) =
+        setup_released_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let deadline = client.get_request(&request_id).deadline;
+    set_ledger_timestamp(&env, deadline + DISPUTE_RESPONSE_PERIOD_SECONDS + 1);
+    client.expire_active_request(&request_id);
+
+    assert_eq!(
+        client.get_request_closure(&request_id),
+        RequestClosure::DeadlineExpired
+    );
+    assert_terminal_request_rejects_lifecycle_mutations(
+        &env,
+        &contract_id,
+        &client,
+        &admin,
+        &buyer,
+        &seller,
+        &token_address,
+        request_id,
+        RequestClosure::DeadlineExpired,
+    );
+}
+
+#[test]
+fn test_terminal_dispute_timeout_request_rejects_all_lifecycle_mutations() {
+    let (env, contract_id, admin, buyer, seller, token_address, request_id) =
+        setup_released_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    client.submit_evidence(&seller, &request_id, &test_hash(&env, 207));
+    client.challenge_delivery(&buyer, &request_id);
+    let response_deadline = client.get_request(&request_id).response_deadline.unwrap();
+    set_ledger_timestamp(
+        &env,
+        response_deadline + DISPUTE_RESOLUTION_GRACE_SECONDS + 1,
+    );
+    client.expire_disputed_request(&request_id);
+
+    assert_eq!(
+        client.get_request_closure(&request_id),
+        RequestClosure::DisputeTimeout
+    );
+    assert_terminal_request_rejects_lifecycle_mutations(
+        &env,
+        &contract_id,
+        &client,
+        &admin,
+        &buyer,
+        &seller,
+        &token_address,
+        request_id,
+        RequestClosure::DisputeTimeout,
+    );
+}
+
+#[test]
+fn test_open_request_rejects_deadline_equal_to_current_time() {
+    let (env, contract_id, _admin, seller, _token_address) = setup();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let buyer = Address::generate(&env);
+    client.register_seller(&seller);
+    client.deposit_bond(&seller, &500);
+    let commitment_id = client.create_commitment(&seller, &test_hash(&env, 208), &100);
+    let now = 10_000;
+    set_ledger_timestamp(&env, now);
+
+    assert_contract_error(client.try_open_request(&buyer, &commitment_id, &now), 14);
+    assert_eq!(client.get_seller(&seller).locked_bond, 0);
+    assert_eq!(client.get_buyer_active_requests(&buyer), 0);
+}
+
+#[test]
+fn test_open_request_rejects_deadline_before_current_time() {
+    let (env, contract_id, _admin, seller, _token_address) = setup();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let buyer = Address::generate(&env);
+    client.register_seller(&seller);
+    client.deposit_bond(&seller, &500);
+    let commitment_id = client.create_commitment(&seller, &test_hash(&env, 209), &100);
+    let now = 10_000;
+    set_ledger_timestamp(&env, now);
+
+    assert_contract_error(
+        client.try_open_request(&buyer, &commitment_id, &(now - 1)),
+        14,
+    );
+    assert_eq!(client.get_seller(&seller).locked_bond, 0);
+    assert_eq!(client.get_buyer_active_requests(&buyer), 0);
+}
+
+#[test]
+fn test_open_request_accepts_exact_thirty_day_maximum_deadline() {
+    let (env, contract_id, _admin, seller, _token_address) = setup();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let buyer = Address::generate(&env);
+    client.register_seller(&seller);
+    client.deposit_bond(&seller, &500);
+    let commitment_id = client.create_commitment(&seller, &test_hash(&env, 210), &100);
+    let now = env.ledger().timestamp();
+    let deadline = now + MAX_REQUEST_DURATION_SECONDS;
+
+    let request_id = client.open_request(&buyer, &commitment_id, &deadline);
+    let request = client.get_request(&request_id);
+    assert_eq!(request.deadline, deadline);
+    assert_eq!(request.created_at, now);
+    assert_eq!(request.status, RequestStatus::Active);
+    assert_eq!(request.reserved_bond, 100);
+    assert_eq!(client.get_seller(&seller).locked_bond, 100);
+    assert_eq!(client.get_buyer_active_requests(&buyer), 1);
+}
+
+#[test]
+fn test_open_deadline_dispute_rejected_at_exact_original_deadline() {
+    let (env, contract_id, buyer, seller, request_id) = setup_active_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let deadline = client.get_request(&request_id).deadline;
+    set_ledger_timestamp(&env, deadline);
+
+    assert_contract_error(client.try_open_deadline_dispute(&buyer, &request_id), 14);
+    let request = client.get_request(&request_id);
+    assert_eq!(request.status, RequestStatus::Active);
+    assert_eq!(request.response_deadline, None);
+    assert_eq!(client.get_seller(&seller).locked_bond, 200);
+}
+
+#[test]
+fn test_accept_delivery_rejected_after_review_deadline() {
+    let (env, contract_id, buyer, seller, request_id) = setup_active_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    client.submit_evidence(&seller, &request_id, &test_hash(&env, 211));
+    let review_deadline = client.get_request(&request_id).review_deadline.unwrap();
+    set_ledger_timestamp(&env, review_deadline + 1);
+
+    assert_contract_error(client.try_accept_delivery(&buyer, &request_id), 20);
+    let request = client.get_request(&request_id);
+    assert_eq!(request.status, RequestStatus::Submitted);
+    assert_eq!(request.evidence_hash, Some(test_hash(&env, 211)));
+    assert_eq!(client.get_seller(&seller).locked_bond, 200);
+}
+
+#[test]
+fn test_challenge_delivery_rejected_after_review_deadline() {
+    let (env, contract_id, buyer, seller, request_id) = setup_active_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    client.submit_evidence(&seller, &request_id, &test_hash(&env, 212));
+    let review_deadline = client.get_request(&request_id).review_deadline.unwrap();
+    set_ledger_timestamp(&env, review_deadline + 1);
+
+    assert_contract_error(client.try_challenge_delivery(&buyer, &request_id), 20);
+    let request = client.get_request(&request_id);
+    assert_eq!(request.status, RequestStatus::Submitted);
+    assert_eq!(request.response_deadline, None);
+    assert_eq!(client.get_seller(&seller).locked_bond, 200);
+}
+
+#[test]
+fn test_authorized_non_buyer_cannot_open_deadline_dispute() {
+    let (env, contract_id, _buyer, seller, request_id) = setup_active_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let deadline = client.get_request(&request_id).deadline;
+    set_ledger_timestamp(&env, deadline + 1);
+
+    assert_contract_error(client.try_open_deadline_dispute(&seller, &request_id), 19);
+    let request = client.get_request(&request_id);
+    assert_eq!(request.status, RequestStatus::Active);
+    assert_eq!(request.response_deadline, None);
+    assert_eq!(client.get_seller(&seller).locked_bond, 200);
+}
+
+#[test]
+fn test_buyer_cannot_submit_seller_dispute_response() {
+    let (env, contract_id, _admin, buyer, seller, _token_address, request_id) =
+        setup_disputed_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let response_deadline = client.get_request(&request_id).response_deadline.unwrap();
+
+    assert_contract_error(
+        client.try_submit_dispute_response(&buyer, &request_id, &test_hash(&env, 213)),
+        13,
+    );
+    let request = client.get_request(&request_id);
+    assert_eq!(request.status, RequestStatus::Disputed);
+    assert_eq!(request.seller_response_hash, None);
+    assert_eq!(request.response_deadline, Some(response_deadline));
+    assert_eq!(client.get_seller(&seller).locked_bond, 200);
+}
+
+#[test]
+fn test_seller_cannot_accept_or_challenge_delivery() {
+    let (env, contract_id, buyer, seller, request_id) = setup_active_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    client.submit_evidence(&seller, &request_id, &test_hash(&env, 214));
+
+    assert_contract_error(client.try_accept_delivery(&seller, &request_id), 19);
+    assert_contract_error(client.try_challenge_delivery(&seller, &request_id), 19);
+
+    let request = client.get_request(&request_id);
+    assert_eq!(request.status, RequestStatus::Submitted);
+    assert_eq!(request.response_deadline, None);
+    assert_eq!(request.buyer, buyer);
+    assert_eq!(client.get_seller(&seller).locked_bond, 200);
+}
+
+#[test]
+fn test_all_closure_paths_record_expected_metadata_and_resolution_timestamp() {
+    let (env, contract_id, admin, seller, token_address) = setup();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let buyer = Address::generate(&env);
+    client.register_seller(&seller);
+    client.deposit_bond(&seller, &1_000);
+    let commitment_id = client.create_commitment(&seller, &test_hash(&env, 215), &100);
+
+    // BuyerAccepted
+    let r1 = client.open_request(&buyer, &commitment_id, &(env.ledger().timestamp() + 86_400));
+    client.submit_evidence(&seller, &r1, &test_hash(&env, 216));
+    client.accept_delivery(&buyer, &r1);
+    let request = client.get_request(&r1);
+    assert_eq!(request.status, RequestStatus::Released);
+    assert_eq!(request.resolved_compensation, None);
+    assert_eq!(request.resolved_at, None);
+    assert_eq!(
+        client.get_request_closure(&r1),
+        RequestClosure::BuyerAccepted
+    );
+
+    // MutualRelease
+    let r2 = client.open_request(&buyer, &commitment_id, &(env.ledger().timestamp() + 86_400));
+    client.release_request(&r2);
+    let request = client.get_request(&r2);
+    assert_eq!(request.status, RequestStatus::Released);
+    assert_eq!(request.resolved_compensation, None);
+    assert_eq!(request.resolved_at, None);
+    assert_eq!(
+        client.get_request_closure(&r2),
+        RequestClosure::MutualRelease
+    );
+
+    // UnchallengedFinalization
+    let r3 = client.open_request(&buyer, &commitment_id, &(env.ledger().timestamp() + 86_400));
+    client.submit_evidence(&seller, &r3, &test_hash(&env, 217));
+    let review_deadline = client.get_request(&r3).review_deadline.unwrap();
+    set_ledger_timestamp(&env, review_deadline + 1);
+    client.finalize_unchallenged(&r3);
+    let request = client.get_request(&r3);
+    assert_eq!(request.status, RequestStatus::Released);
+    assert_eq!(request.resolved_compensation, None);
+    assert_eq!(request.resolved_at, None);
+    assert_eq!(
+        client.get_request_closure(&r3),
+        RequestClosure::UnchallengedFinalization
+    );
+
+    // DeadlineExpired
+    let r4 = client.open_request(&buyer, &commitment_id, &(env.ledger().timestamp() + 86_400));
+    let deadline4 = client.get_request(&r4).deadline;
+    set_ledger_timestamp(&env, deadline4 + DISPUTE_RESPONSE_PERIOD_SECONDS + 1);
+    client.expire_active_request(&r4);
+    let request = client.get_request(&r4);
+    assert_eq!(request.status, RequestStatus::Released);
+    assert_eq!(request.resolved_compensation, None);
+    assert_eq!(request.resolved_at, None);
+    assert_eq!(
+        client.get_request_closure(&r4),
+        RequestClosure::DeadlineExpired
+    );
+
+    // Arbitrated
+    let r5 = client.open_request(&buyer, &commitment_id, &(env.ledger().timestamp() + 86_400));
+    client.submit_evidence(&seller, &r5, &test_hash(&env, 218));
+    client.challenge_delivery(&buyer, &r5);
+    let response_deadline = client.get_request(&r5).response_deadline.unwrap();
+    let resolution_time = response_deadline + 1;
+    set_ledger_timestamp(&env, resolution_time);
+    client.resolve_dispute(&admin, &r5, &25);
+    let request = client.get_request(&r5);
+    assert_eq!(request.status, RequestStatus::Released);
+    assert_eq!(request.resolved_compensation, Some(25));
+    assert_eq!(request.resolved_at, Some(resolution_time));
+    assert_eq!(client.get_request_closure(&r5), RequestClosure::Arbitrated);
+
+    // DisputeTimeout
+    let r6 = client.open_request(&buyer, &commitment_id, &(env.ledger().timestamp() + 86_400));
+    client.submit_evidence(&seller, &r6, &test_hash(&env, 219));
+    client.challenge_delivery(&buyer, &r6);
+    let response_deadline = client.get_request(&r6).response_deadline.unwrap();
+    set_ledger_timestamp(
+        &env,
+        response_deadline + DISPUTE_RESOLUTION_GRACE_SECONDS + 1,
+    );
+    client.expire_disputed_request(&r6);
+    let request = client.get_request(&r6);
+    assert_eq!(request.status, RequestStatus::Released);
+    assert_eq!(request.resolved_compensation, None);
+    assert_eq!(request.resolved_at, None);
+    assert_eq!(
+        client.get_request_closure(&r6),
+        RequestClosure::DisputeTimeout
+    );
+
+    let seller_info = client.get_seller(&seller);
+    assert_eq!(seller_info.total_bond, 975);
+    assert_eq!(seller_info.locked_bond, 0);
+    assert_eq!(client.get_buyer_active_requests(&buyer), 0);
+    let token_client = token::Client::new(&env, &token_address);
+    assert_eq!(token_client.balance(&buyer), 25);
+    assert_eq!(token_client.balance(&contract_id), 975);
+}
+
+#[test]
+fn test_submit_dispute_response_preserves_response_deadline_and_disputed_status() {
+    let (env, contract_id, _admin, buyer, seller, _token_address, request_id) =
+        setup_disputed_request();
+    let client = OrbitGuardClient::new(&env, &contract_id);
+    let response_deadline = client.get_request(&request_id).response_deadline.unwrap();
+    set_ledger_timestamp(&env, response_deadline - 1);
+
+    let response = test_hash(&env, 220);
+    client.submit_dispute_response(&seller, &request_id, &response);
+
+    let request = client.get_request(&request_id);
+    assert_eq!(request.status, RequestStatus::Disputed);
+    assert_eq!(request.response_deadline, Some(response_deadline));
+    assert_eq!(request.seller_response_hash, Some(response));
+    assert_eq!(request.buyer, buyer);
+    assert_eq!(client.get_seller(&seller).locked_bond, 200);
 }
 
 #[test]
