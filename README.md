@@ -20,10 +20,7 @@ commitment. It does not hold or escrow the buyer's purchase payment.
 -   **Deployed Stellar Testnet contract:**
     https://stellar.expert/explorer/testnet/contract/CDQ25ZQ5RNXNYCB4YXH4U7UPPRJKZLTZITHIALQC7B4PE7GYRCCWLGUN
 -   **GitHub Pages mirror:** https://bigjo22.github.io/orbitguard-v2/
--   **Demo video:** The 88-second, 1080p MP4 is stored locally at
-    `orbitguard-demo-video/orbitguard-v2-demo.mp4`; it has not yet been
-    published at a public video URL. Its SHA-256 fingerprint is recorded
-    on-chain in Request #2.
+-   **Demo video:** [Watch the 88-second, 1080p OrbitGuard V2 demo](https://youtu.be/d80Y_-oDb2U). Its SHA-256 fingerprint is recorded on-chain in Request #2.
 
 > **Prototype notice:** OrbitGuard V2 is deployed on Stellar Testnet.
 > Testnet XLM has no real-world value. The project has not undergone a
