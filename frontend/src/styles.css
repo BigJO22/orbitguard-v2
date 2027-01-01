@@ -1742,8 +1742,27 @@ button.wallet-option:disabled {
     flex-direction: column;
     align-items: flex-start;
   }
+  .modal-backdrop {
+    padding: 0.5rem;
+  }
   .modal-card {
-    padding: 1.1rem;
+    padding: 1rem 0.9rem;
+    max-height: 92vh;
+  }
+  .wallet-option {
+    align-items: flex-start;
+    gap: 0.6rem;
+    padding: 0.62rem 0.68rem;
+  }
+  .wallet-icon {
+    width: 32px;
+    height: 32px;
+  }
+  .wallet-option-text small {
+    line-height: 1.4;
+  }
+  .wallet-option .wallet-badge {
+    margin-top: 0.15rem;
   }
   .kv-row {
     flex-direction: column;

@@ -6,17 +6,6 @@ interface Props {
   wallet: WalletApi;
 }
 
-function isVarialMobileBrowser(): boolean {
-  if (typeof window === 'undefined') return false;
-  const stellar = (window as Window & {
-    stellar?: { provider?: string; platform?: string };
-  }).stellar;
-  return (
-    stellar?.platform === 'mobile' &&
-    (stellar.provider === 'varial' || stellar.provider === 'freighter')
-  );
-}
-
 const DIRECT_MOBILE_UNAVAILABLE_HINTS: Record<string, string> = {
   scopuly: "Not detected — install the Scopuly extension or open this page inside Scopuly Mobile's in-app browser",
   dcent: "Not detected — install the D'CENT extension or open this page inside D'CENT's in-app browser",
@@ -31,10 +20,10 @@ function unavailableHint(option: WalletOption): string {
     return DIRECT_MOBILE_UNAVAILABLE_HINTS[option.id];
   }
   if (option.id === 'varial') {
-    return 'Extension not detected — install the Varial desktop extension';
+    return 'Extension not detected — install the Varial browser extension, or use WalletConnect with a compatible mobile wallet';
   }
   if (option.id === 'lobstr') {
-    return 'Extension not detected — install the LOBSTR signer extension (no direct mobile in-app provider)';
+    return 'Extension not detected — install the LOBSTR signer extension, or use WalletConnect with a compatible mobile wallet';
   }
   return 'Not detected — install the browser extension to connect';
 }
@@ -64,14 +53,7 @@ export default function WalletModal({ wallet }: Props) {
 
   if (!wallet.modalOpen) return null;
 
-  const mobileWrapper = wallet.options.find(
-    (option) => option.isPlatformWrapper && option.id === WALLET_CONNECT_ID,
-  );
-  const inVarialMobile = isVarialMobileBrowser() || Boolean(mobileWrapper);
   const walletConnectOption = wallet.options.find((option) => option.id === WALLET_CONNECT_ID);
-  const varialMobileOption = inVarialMobile
-    ? (mobileWrapper ?? walletConnectOption)
-    : undefined;
 
   const directMobileOptions = wallet.options.filter(
     (option) => option.isAvailable && option.connectionKind === 'direct-mobile',
@@ -86,12 +68,9 @@ export default function WalletModal({ wallet }: Props) {
       option.id !== WALLET_CONNECT_ID,
   );
   const unavailable = wallet.options.filter(
-    (option) =>
-      !option.isAvailable &&
-      option.id !== WALLET_CONNECT_ID &&
-      !(inVarialMobile && option.id === 'varial'),
+    (option) => !option.isAvailable && option.id !== WALLET_CONNECT_ID,
   );
-  const showWalletConnectRow = Boolean(walletConnectOption && !varialMobileOption);
+  const showWalletConnectRow = Boolean(walletConnectOption);
 
   return (
     <div
@@ -159,33 +138,6 @@ export default function WalletModal({ wallet }: Props) {
               </div>
             )}
 
-            {varialMobileOption && (
-              <div className="wallet-mobile-callout wallet-mobile-callout-wc">
-                <span className="wallet-bridge-tag wallet-bridge-tag-wc">
-                  WalletConnect bridge
-                </span>
-                <button
-                  type="button"
-                  className="wallet-mobile-continue"
-                  disabled={
-                    wallet.status === 'connecting' || !varialMobileOption.isAvailable
-                  }
-                  onClick={() => void wallet.chooseWallet(varialMobileOption.id)}
-                >
-                  {wallet.status === 'connecting'
-                    ? 'Opening Varial Mobile…'
-                    : 'Continue with Varial Mobile'}
-                </button>
-                <small>
-                  {varialMobileOption.isAvailable
-                    ? 'Uses WalletConnect v2 on Stellar Testnet. Approve the connection in the Varial app.'
-                    : wallet.optionsLoading
-                      ? 'Checking WalletConnect availability…'
-                      : 'WalletConnect is not ready yet. Close and reopen this dialog to retry.'}
-                </small>
-              </div>
-            )}
-
             {available.length === 0 && !featuredDirect && !walletConnectOption && (
               <div className="empty">
                 No Stellar wallets detected in this browser. Open OrbitGuard inside a
@@ -248,7 +200,7 @@ export default function WalletModal({ wallet }: Props) {
                       <small>
                         {wallet.optionsLoading
                           ? 'Optional WalletConnect bridge · checking…'
-                          : 'Optional WalletConnect bridge · not ready — close and reopen to retry'}
+                          : 'Optional WalletConnect bridge · initializing or unavailable — checking automatically'}
                       </small>
                     </span>
                     <span className="wallet-badge wallet-badge-wc">WalletConnect</span>

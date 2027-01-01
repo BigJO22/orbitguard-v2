@@ -90,7 +90,7 @@ const SUPPORTED_STELLAR_WALLET_IDS = new Set([
   'onekey',   // OneKey Wallet (extension and mobile in-app provider)
   'BitgetWallet', // Bitget Wallet (extension and mobile in-app provider)
   'cactuslink', // Cactus Link (extension provider)
-  WALLET_CONNECT_ID, // Optional WalletConnect v2 bridge (Varial Mobile and other WC wallets)
+  WALLET_CONNECT_ID, // Optional WalletConnect v2 bridge for compatible mobile wallets
 ]);
 
 /**
@@ -151,7 +151,7 @@ function describeWallet(wallet: ISupportedWallet): Pick<
     case WALLET_CONNECT_ID:
       return {
         connectionKind: 'walletconnect',
-        connectionDetail: 'Optional WalletConnect v2 bridge · QR / deep link · Testnet only',
+        connectionDetail: 'Optional WalletConnect v2 bridge · compatible mobile wallets · Testnet only',
         supportsDirectMobile: false,
         webBridge: true,
       };
@@ -255,23 +255,37 @@ function describeWallet(wallet: ISupportedWallet): Pick<
 }
 
 const WALLETCONNECT_PROJECT_ID = import.meta.env.VITE_WALLETCONNECT_PROJECT_ID?.trim();
+// Reown / WalletConnect project IDs are 32-character hex identifiers.
+const WALLETCONNECT_PROJECT_ID_PATTERN = /^[0-9a-f]{32}$/i;
 
 function createWalletConnectModule(): WalletConnectModule | null {
-  if (!WALLETCONNECT_PROJECT_ID || typeof window === 'undefined') return null;
+  if (
+    typeof window === 'undefined' ||
+    !WALLETCONNECT_PROJECT_ID ||
+    !WALLETCONNECT_PROJECT_ID_PATTERN.test(WALLETCONNECT_PROJECT_ID)
+  ) {
+    return null;
+  }
 
-  const appUrl = new URL(import.meta.env.BASE_URL, window.location.origin).toString();
+  try {
+    const appUrl = new URL(import.meta.env.BASE_URL, window.location.origin).toString();
 
-  return new WalletConnectModule({
-    projectId: WALLETCONNECT_PROJECT_ID,
-    metadata: {
-      name: 'OrbitGuard V2',
-      description: 'Seller-bonded delivery accountability on Stellar Testnet.',
-      url: appUrl,
-      icons: [new URL('favicon.svg', appUrl).toString()],
-    },
-    // WalletConnect is restricted to the only network OrbitGuard V2 supports.
-    allowedChains: [WalletConnectTargetChain.TESTNET],
-  });
+    return new WalletConnectModule({
+      projectId: WALLETCONNECT_PROJECT_ID,
+      metadata: {
+        name: 'OrbitGuard V2',
+        description: 'Seller-bonded delivery accountability on Stellar Testnet.',
+        url: appUrl,
+        icons: [new URL('favicon.svg', appUrl).toString()],
+      },
+      // WalletConnect is restricted to the only network OrbitGuard V2 supports.
+      allowedChains: [WalletConnectTargetChain.TESTNET],
+    });
+  } catch {
+    // Missing or invalid WalletConnect configuration must not block the rest of
+    // the wallet stack; direct wallets and browser extensions remain available.
+    return null;
+  }
 }
 
 const WALLET_CONNECT_MODULE = createWalletConnectModule();
@@ -296,15 +310,27 @@ function initKit() {
 }
 
 function messageFromError(error: unknown, walletName?: string | null): string {
+  const record =
+    error && typeof error === 'object'
+      ? (error as { message?: unknown; error?: { message?: unknown } })
+      : null;
   const raw =
-    error && typeof error === 'object' && 'message' in error
-      ? String((error as { message: unknown }).message)
-      : typeof error === 'string'
-        ? error
-        : '';
+    typeof record?.message === 'string'
+      ? record.message
+      : typeof record?.error?.message === 'string'
+        ? record.error.message
+        : typeof error === 'string'
+          ? error
+          : '';
   const who = walletName ? ` in ${walletName}` : '';
-  if (/reject|denied|declin|cancel|user closed/i.test(raw)) {
+  if (/reject|denied|declin|cancel|disapprov|user closed/i.test(raw)) {
     return `Connection request was rejected or cancelled${who}. No wallet was connected.`;
+  }
+  if (/session.*(expired|not found|disconnected|missing)|no matching key|no walletconnect session/i.test(raw)) {
+    return 'Your WalletConnect session expired or is no longer available. Please try connecting again.';
+  }
+  if (/unsupported|not supported|unrecognized namespace|missing.*namespace/i.test(raw)) {
+    return `${walletName ?? 'This wallet'} did not accept a Stellar Testnet connection. Try another compatible wallet or a browser extension.`;
   }
   if (/not installed|not connected|is not available/i.test(raw)) {
     return `${walletName ?? 'This wallet'} is not installed or available in this browser.`;
@@ -331,13 +357,14 @@ export function useWallet(): WalletApi {
   const [optionsLoading, setOptionsLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const optionsRef = useRef<WalletOption[]>([]);
+  const walletConnectRetriesRef = useRef(0);
   // Kit signals fire immediately on subscription with any address left in
   // localStorage from a previous session; never restore a connection silently.
   const hasConnectedRef = useRef(false);
 
-  const refreshOptions = useCallback(async () => {
+  const refreshOptions = useCallback(async (silent = false) => {
     initKit();
-    setOptionsLoading(true);
+    if (!silent) setOptionsLoading(true);
     try {
       const wallets = await StellarWalletsKit.refreshSupportedWallets();
       const mapped: WalletOption[] = wallets.map((w) => ({
@@ -348,7 +375,7 @@ export function useWallet(): WalletApi {
       setOptions(mapped);
       return mapped;
     } finally {
-      setOptionsLoading(false);
+      if (!silent) setOptionsLoading(false);
     }
   }, []);
 
@@ -541,11 +568,31 @@ export function useWallet(): WalletApi {
   }, [state.address, state.status, verifyNetwork]);
 
   const openModal = useCallback(() => {
+    walletConnectRetriesRef.current = 0;
     setModalOpen(true);
     void refreshOptions();
   }, [refreshOptions]);
 
   const closeModal = useCallback(() => setModalOpen(false), []);
+
+  // WalletConnect's SignClient initializes asynchronously after page load, so
+  // its availability can initially be false even with valid configuration.
+  // Keep re-checking briefly while the selector is open instead of asking the
+  // user to close and reopen it.
+  useEffect(() => {
+    if (!modalOpen || !WALLET_CONNECT_MODULE) return;
+    const walletConnectOption = options.find((option) => option.id === WALLET_CONNECT_ID);
+    if (walletConnectOption?.isAvailable) {
+      walletConnectRetriesRef.current = 0;
+      return;
+    }
+    if (walletConnectRetriesRef.current >= 10) return;
+    const timer = window.setTimeout(() => {
+      walletConnectRetriesRef.current += 1;
+      void refreshOptions(true);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [modalOpen, options, refreshOptions]);
 
   const chooseWallet = useCallback(
     async (walletId: string) => {
@@ -560,9 +607,12 @@ export function useWallet(): WalletApi {
         setState({
           ...INITIAL,
           status: 'error',
-          message: option.supportsDirectMobile
-            ? `${option.name} is not detected in this browser. Install it from ${option.url}, or open OrbitGuard inside the wallet's in-app browser where its provider is injected. No WalletConnect Project ID is required for direct connections.`
-            : `${option.name} is not installed or available in this browser. Install it from ${option.url} and reload, or choose a web wallet.`,
+          message:
+            option.id === WALLET_CONNECT_ID
+              ? 'WalletConnect is still starting up or could not initialize. Check your connection and try again.'
+              : option.supportsDirectMobile
+                ? `${option.name} is not detected in this browser. Install it from ${option.url}, or open OrbitGuard inside the wallet's in-app browser where its provider is injected. No WalletConnect Project ID is required for direct connections.`
+                : `${option.name} is not installed or available in this browser. Install it from ${option.url} and reload, or choose a web wallet.`,
         });
         return;
       }
@@ -576,8 +626,8 @@ export function useWallet(): WalletApi {
         const { address } = await StellarWalletsKit.fetchAddress();
         const { address: confirmed } = await StellarWalletsKit.getAddress();
         const publicKey = confirmed || address;
-        if (!/^G[A-Z2-7]{55}$/.test(publicKey)) {
-          throw new Error('The wallet did not return a valid Stellar public key.');
+        if (!publicKey || !StrKey.isValidEd25519PublicKey(publicKey)) {
+          throw new Error('The wallet did not return a valid Stellar public address.');
         }
         setModalOpen(false);
         setState((prev) => ({

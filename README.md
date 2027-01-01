@@ -416,7 +416,17 @@ The following rules describe the current local contract source
 ### Wallet connection and Stellar interaction
 
 -   Wallet integration uses `@creit.tech/stellar-wallets-kit` 2.8.0 with
-    Stellar-native modules.
+    Stellar-native modules, preserving the existing desktop/browser
+    wallets (including Varial/Freighter, xBull, Albedo, RABET, LOBSTR,
+    Hana, Scopuly, GHOSTSIG and Fordefi) alongside direct mobile
+    providers and an optional WalletConnect v2 bridge.
+-   WalletConnect is configured only through the build-time
+    `VITE_WALLETCONNECT_PROJECT_ID` environment variable, is restricted
+    to the `stellar:testnet` namespace/chain, and is hidden when the
+    Project ID is missing or invalid. Direct wallet connections continue
+    to work without it. Compatible mobile wallets depend on each
+    wallet's Stellar WalletConnect support; not every mobile wallet
+    supports the Stellar namespace.
 -   Read-only calls use Soroban RPC `simulateTransaction` with a
     sentinel source account. They do not sign or submit a transaction.
 -   Write transactions build the contract invocation, prepare it through
@@ -447,8 +457,19 @@ The frontend configuration is maintained in
                                       `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`
   ------------------------------------------------------------------------------------------------
 
-No frontend environment variables or `.env` files are required or read
-by the code. To point a local build at a different deployment, edit
+The frontend reads one optional build-time environment variable:
+
+-   `VITE_WALLETCONNECT_PROJECT_ID`: a 32-character hexadecimal
+    WalletConnect/Reown Project ID. When set, the wallet modal offers an
+    optional WalletConnect v2 bridge restricted to `stellar:testnet`.
+    When unset or invalid, WalletConnect is hidden and direct mobile and
+    browser-extension wallets still work. Copy `frontend/.env.example`
+    to `frontend/.env.local` for local use; `.env.local` is git-ignored
+    and must not be committed. Vite embeds this public identifier into
+    the built bundle, so production builds require the variable to be
+    configured in the hosting environment before building.
+
+To point a local build at a different deployment, edit
 `frontend/src/contract/config.ts`.
 
 ------------------------------------------------------------------------
@@ -537,13 +558,21 @@ The current local source build has SHA-256:
     workflow builds with the `/orbitguard-v2/` base path.
 -   The GitHub Pages workflow is defined in
     `.github/workflows/deploy-pages.yml`. It runs on qualifying pushes
-    to `main` and can also be started manually.
+    to `main` and can also be started manually, passing the optional
+    repository variable `VITE_WALLETCONNECT_PROJECT_ID` into the build.
+-   For Vercel, add `VITE_WALLETCONNECT_PROJECT_ID` in Project Settings
+    → Environment Variables for Production (and Preview if desired),
+    using the 32-character hexadecimal Project ID, then redeploy so Vite
+    embeds it at build time. Register the deployed origin(s), including
+    `https://orbitguard-v2.vercel.app`, in the WalletConnect/Reown
+    project dashboard.
 
 The frontend source configuration points to the deployed contract ID
 listed above. Previous deployment checks reported the Vercel application
 and built assets reachable, with the deployed contract ID present in the
-served JavaScript bundle. Wallet-extension signing flows still require
-end-to-end testing with a supported wallet and a funded Testnet account.
+served JavaScript bundle. Wallet-extension and mobile WalletConnect
+connection/pairing/signing flows still require end-to-end testing with
+supported wallets and a funded Testnet account.
 
 ### Verified Stellar Testnet deployment
 
@@ -644,10 +673,14 @@ tested flows.
     warning.
 -   The deployed contract WASM hash matches the current local source
     build.
--   Live wallet extension flows (connect, disconnect, account switch,
-    and transaction signing) have not been end-to-end verified in this
-    environment with a supported browser extension and funded Testnet
-    account.
+-   Live wallet extension and mobile WalletConnect flows (connect,
+    disconnect, account switch, and transaction signing) have not been
+    end-to-end verified in this environment with a supported wallet and
+    funded Testnet account. The WalletConnect option initializes and is
+    offered in the wallet modal in local preview builds, but real
+    pairing, address retrieval and signing with a mobile wallet have not
+    been verified and depend on a compatible mobile wallet and working
+    WalletConnect Project configuration.
 -   No third-party security audit has been performed.
 
 ------------------------------------------------------------------------
